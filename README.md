@@ -1,4 +1,4 @@
-<img src="mac/AppIcon.png" width="120" alt="A green couch with a terminal prompt on its backrest">
+<img src="mac/AppIcon.png" width="120" alt="A yellow and brown couch with a glowing terminal prompt on its backrest">
 
 # Couchly
 
@@ -8,8 +8,10 @@ Couchly has two halves. On your Mac, an app lists your projects and git worktree
 Claude Code in the one you double-click. On your phone, the same list lets you carry on that
 session: read the replies, answer questions, send photos, start another agent.
 
-Your code and your agents stay on your Mac. The phone reaches it over
-[Tailscale](https://tailscale.com), a private network between your own devices.
+Your projects and agents stay on your Mac. The phone reaches it through
+[Tailscale](https://tailscale.com), which creates a private network of trusted computers and phones
+that you own or control. It works from anywhere, and your Mac stays closed to the rest of the
+internet.
 
 It works with Claude Code, Codex, Antigravity and OpenCode. Claude Code is the one it is built
 around, so install that first.
@@ -20,7 +22,8 @@ around, so install that first.
 - [Claude Code](https://claude.com/claude-code), signed in
 - [WezTerm](https://wezterm.org), where the Mac app opens its windows
 - Tailscale on the Mac and on the phone, signed in to the same account, with
-  [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) turned on
+  [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) turned on. The installer offers
+  to put it on the Mac if you have [Homebrew](https://brew.sh).
 - An Android 12 or newer phone for the app. Any other phone can use the web page.
 
 ## Install on the Mac

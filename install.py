@@ -23,7 +23,9 @@ sys.path.insert(0, str(HERE / "mac"))
 from couchly_settings import CONFIG, HOME, PATH, SETTINGS, SKIP_PERMISSIONS  # noqa: E402
 
 PORT, HTTPS_PORT = SETTINGS["port"], SETTINGS["https_port"]
-TAILSCALE = shutil.which("tailscale", path=PATH) or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+TAILSCALE_APP = "/Applications/Tailscale.app"
+TAILSCALE = shutil.which("tailscale", path=PATH) or TAILSCALE_APP + "/Contents/MacOS/Tailscale"
+SIGN_IN = 10 * 60  # seconds to wait for someone to sign in to Tailscale
 AGENTS = HOME / "Library/LaunchAgents"
 LOGS = HOME / "Library/Logs/Couchly"
 COMMAND = HOME / ".local/bin/couchly"
@@ -45,17 +47,50 @@ def tailscale(*args):
     return subprocess.run([TAILSCALE, *args], capture_output=True, text=True, timeout=30)
 
 
-def my_name():
-    """This Mac's Tailscale name; stops when Tailscale is missing or signed out."""
-    if not os.path.exists(TAILSCALE):
-        sys.exit("Install Tailscale first (https://tailscale.com/download) and sign in. "
-                 "Your phone reaches this Mac through it.")
+def get_tailscale():
+    """Offer to install Tailscale with Homebrew; stops when that is not possible or not wanted."""
+    print("Couchly needs Tailscale, which is not installed yet. Tailscale creates a private network of\n"
+          "trusted computers and phones that you own or control. Your phone uses it to reach this Mac\n"
+          "from anywhere, and the Mac stays closed to the rest of the internet.\n", flush=True)
+    by_hand = "Install Tailscale (https://tailscale.com/download), sign in, then run this again."
+    brew = shutil.which("brew", path=PATH)
+    if not brew or not sys.stdin.isatty():
+        sys.exit(by_hand)
     try:
-        state = json.loads(tailscale("status", "--json").stdout)
-    except ValueError:
-        state = {}
+        yes = input("Install it now with Homebrew? It may ask for your Mac password. [Y/n] ")
+    except EOFError:
+        yes = "n"
+    if yes.strip().lower() not in ("", "y", "yes"):
+        sys.exit(by_hand)
+    if subprocess.run([brew, "install", "--cask", "tailscale-app"]).returncode or not os.path.exists(TAILSCALE):
+        sys.exit("Homebrew could not install Tailscale. " + by_hand)
+
+
+def tailscale_state():
+    try:
+        return json.loads(tailscale("status", "--json").stdout)
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return {}  # the app is still starting
+
+
+def my_name():
+    """This Mac's Tailscale name, after helping to install Tailscale and sign in if needed."""
+    if not os.path.exists(TAILSCALE):
+        get_tailscale()
+    state = tailscale_state()
     if state.get("BackendState") != "Running":
-        sys.exit("Tailscale is installed but not connected. Open it, sign in, then run this again.")
+        if not os.path.isdir(TAILSCALE_APP) or not sys.stdin.isatty():
+            sys.exit("Tailscale is installed but not connected. Connect it, then run this again.")
+        subprocess.run(["open", TAILSCALE_APP])
+        print("Tailscale is open. Follow its steps, allow what macOS asks about, and sign in.\n"
+              "Waiting for it to connect (Ctrl+C stops)...", flush=True)
+        end = time.time() + SIGN_IN
+        while state.get("BackendState") != "Running":
+            if time.time() > end:
+                sys.exit("Tailscale is still not connected. Sign in, then run this again.")
+            time.sleep(2)
+            state = tailscale_state()
+        print("Tailscale is connected.")
     return state["Self"]["DNSName"].rstrip(".")
 
 
@@ -164,13 +199,13 @@ def install():
         time.sleep(1)
     else:
         sys.exit(f"The phone server did not start. See {LOGS / 'server.log'}")
-    r = tailscale("serve", "--bg", f"--https={HTTPS_PORT}", f"http://127.0.0.1:{PORT}")
-    if r.returncode:
-        sys.exit(f"Tailscale did not accept the address:\n{r.stdout}{r.stderr}")
+    # Not captured: on a new Tailscale account this prints a link to turn HTTPS on, and waits for it.
+    if subprocess.run([TAILSCALE, "serve", "--bg", f"--https={HTTPS_PORT}", f"http://127.0.0.1:{PORT}"]).returncode:
+        sys.exit("Tailscale did not accept the address. Follow what it says above, then run this again.")
     print(f"""
 Couchly is installed. Open it from ~/Applications.
 
-On your phone, use this address (in the Android app, or in any browser):
+On your phone, install Tailscale and sign in to the same account. Then use this address (in the Android app, or in any browser):
   https://{name}{"" if HTTPS_PORT == 443 else f":{HTTPS_PORT}"}
 
 For window colors, add this line to your WezTerm config above `return config`:
