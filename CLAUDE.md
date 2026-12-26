@@ -1,0 +1,35 @@
+# Couchly
+
+Run coding agents on a Mac from a phone. `README.md` is for users; this file is for whoever
+changes the code.
+
+## Pieces
+- `mac/`: `Sources/Couchly` is the SwiftUI app, `Sources/couchly-spaces` a small command that reads
+  and switches Desktops. `couchly.py` is the `couchly` command; the app, the hooks and the server all
+  call it. `couchly.lua` is the WezTerm part. `couchly_settings.py` holds settings and shared paths.
+- `server/`: `server.py` (Python standard library only) runs the agents and serves `index.html` and
+  the JSON API. `recent.py` makes the Recent page.
+- `android/`: the Kotlin/Compose app. It shows what the server sends.
+- `install.py` sets all of it up on the Mac.
+
+## Rules
+- The server listens on 127.0.0.1 and trusts the login header `tailscale serve` adds. Whoever passes
+  those checks has a shell on the Mac, so keep every check and keep it on the tailnet.
+- Permission checks are on by default. `skip_permissions` is the only switch that turns them off.
+- Python runs on the system `/usr/bin/python3` (3.9), with no packages to install.
+- Tests set `COUCHLY_CONFIG` and `COUCHLY_DATA` to scratch folders, so a real install stays as it is.
+
+## Build and check
+- `mac/build.sh` builds and installs the Mac app.
+- `cd android && ./gradlew testDebugUnitTest assembleRelease`
+- `/usr/bin/python3 -m py_compile install.py mac/*.py server/*.py`
+
+## Good to know
+- macOS has no public way to move a window to another Desktop. `couchly` switches Desktop first
+  (Ctrl+N), then opens the window there.
+- `Store.env` drops every `WEZTERM_*` variable, and `couchly.py` calls WezTerm with
+  `--no-auto-start`. Otherwise a stray hidden WezTerm can take the new windows.
+- Rows in the Mac list reorder by drag only while they have no tap gestures of their own.
+- Phone agents run through a hard link named after the project, so Activity Monitor shows whose
+  process it is.
+- Set `COUCHLY_SIGN_IDENTITY` when building often, so macOS keeps the Accessibility permission.

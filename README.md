@@ -1,0 +1,117 @@
+<img src="mac/AppIcon.png" width="120" alt="A green couch with a terminal prompt on its backrest">
+
+# Couchly
+
+Run your coding agents from the couch.
+
+Couchly has two halves. On your Mac, an app lists your projects and git worktrees, and opens
+Claude Code in the one you double-click. On your phone, the same list lets you carry on that
+session: read the replies, answer questions, send photos, start another agent.
+
+Your code and your agents stay on your Mac. The phone reaches it over
+[Tailscale](https://tailscale.com), a private network between your own devices.
+
+It works with Claude Code, Codex, Antigravity and OpenCode. Claude Code is the one it is built
+around, so install that first.
+
+## What you need
+
+- A Mac with macOS 14 or newer, and Xcode or its command line tools (`xcode-select --install`)
+- [Claude Code](https://claude.com/claude-code), signed in
+- [WezTerm](https://wezterm.org), where the Mac app opens its windows
+- Tailscale on the Mac and on the phone, signed in to the same account, with
+  [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) turned on
+- An Android 12 or newer phone for the app. Any other phone can use the web page.
+
+## Install on the Mac
+
+    git clone https://github.com/thirdreplicator/couchly.git
+    cd couchly
+    python3 install.py
+
+Keep the folder: the installed parts run from it. The installer builds the Mac app, starts the
+phone server, adds two hooks to `~/.claude/settings.json` (it saves a copy of that file first),
+and prints the address to use on your phone. Run it again after a `git pull` to update.
+
+Three optional steps make the Mac side better:
+
+1. Allow Couchly under System Settings > Privacy & Security > Accessibility. It can then
+   remember where each window was.
+2. Turn on "Switch to Desktop 1", "2" and so on under System Settings > Keyboard > Keyboard
+   Shortcuts > Mission Control. Windows can then reopen on the Desktop they were on.
+3. Add the `dofile(...)` line the installer prints to your WezTerm config. Each project's window
+   gets its own color, and Couchly can bring one exact window to the front.
+
+F5 shows and hides the Couchly window from anywhere.
+
+## Install on the phone
+
+Open the address in the phone's browser to use the web page, or build the Android app. That needs
+the Android SDK (Android Studio brings it) and a phone with USB debugging on:
+
+    cd android
+    ./gradlew installRelease
+
+The app asks for the address on its first start. To change it later, long-press the "Projects"
+title. The build is signed with your own debug key, so it is for your own phones.
+
+## Who can get in, and what agents may do
+
+The server listens on the Mac itself, and `tailscale serve` passes on requests from your Tailscale
+network. It answers only the Tailscale account that owns the Mac. Treat that account like the key
+to your Mac: anyone signed in to it can put an agent to work there. Keep Tailscale Funnel, which
+opens an address to the whole internet, off for this port. The installer checks that.
+
+Agents start with their permission checks on. Each one handles them in its own way:
+
+| Agent | On the phone, with checks on |
+| --- | --- |
+| Claude Code | Asks you on the phone: Allow, Allow for this session, or Deny |
+| Codex | Works in the project folder and temp folders; its sandbox blocks writing elsewhere |
+| Antigravity | Edits files; commands that need a yes are refused |
+| OpenCode | Follows its own settings; whatever they say to ask about is refused |
+
+To let every agent act without asking, set `skip_permissions` to `true`. An agent can then do
+anything your Mac user can do.
+
+## Settings
+
+Put any of these in `~/.config/couchly/settings.json`, then run `python3 install.py` again.
+Values shown are the defaults.
+
+```json
+{
+  "projects_dir": "~/Projects",
+  "group_folders": ["archived", "tmp"],
+  "port": 8577,
+  "https_port": 443,
+  "skip_permissions": false,
+  "opencode_model": ""
+}
+```
+
+Every folder in `projects_dir` is a project. `group_folders` are folders in there that hold more
+projects. If something else already uses port 443 on your Tailscale address, set `https_port` to
+`8443`.
+
+Couchly can read replies aloud. The Mac's own voice works right away. For better voices, put one or
+more of these in `~/.config/couchly/keys.env`, one `NAME=value` a line: `OPENROUTER_API_KEY`
+(ElevenLabs voices), `GEMINI_API_KEY` (also needs `brew install lame`), `OPENAI_API_KEY`. Those
+services charge you, and get the text that is read.
+
+The phone's Recent page describes each session in one line. To write those lines it sends your
+latest prompts to Claude Haiku, through your own Claude Code account.
+
+## Remove it
+
+    python3 install.py --uninstall
+
+Your projects, sessions and settings stay.
+
+## Support
+
+This is a personal tool, shared as is. Forks are welcome. Issues and pull requests may go
+unanswered.
+
+MIT license. The Claude, Codex, Antigravity and OpenCode logos belong to their owners and mark
+which agent is running; the image files come from [LobeHub Icons](https://github.com/lobehub/lobe-icons).
