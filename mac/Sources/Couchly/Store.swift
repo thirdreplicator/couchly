@@ -178,7 +178,7 @@ final class Store {
         return Self.agentOrder.filter(found.contains)
     }
 
-    static let agentOrder = ["claude", "agy", "codex", "opencode"]
+    static let agentOrder = ["claude", "codex", "agy", "opencode"]
     static let agentNames = ["claude": "Claude", "agy": "Antigravity", "codex": "Codex", "opencode": "OpenCode"]
 
     /// Claude is waiting for an answer in this folder or a subfolder of it.
@@ -195,6 +195,19 @@ final class Store {
         return Self.agentOrder.filter(found.contains)
     }
 
+    /// Agents other than Claude with a session here: running, or ended and not looked at yet.
+    /// Each gets its own row under the folder, whose own row is Claude's.
+    func otherAgents(_ path: String) -> [String] {
+        let found = Set(agents(path, on: .desk) + agents(path, on: .phone)
+            + ["working", "done", "stopped"].flatMap { agents(path, $0) })
+        return Self.agentOrder.filter { $0 != "claude" && found.contains($0) }
+    }
+
+    /// This agent ended its work here and you have not looked at it.
+    func isUnseen(_ path: String, _ agent: String) -> Bool {
+        (agents(path, "done") + agents(path, "stopped")).contains(agent)
+    }
+
     /// Something here waits for you: a question, or work that ended and you have not looked at.
     func needsYou(_ path: String) -> Bool {
         isAsking(path) || turns.contains {
@@ -203,10 +216,10 @@ final class Store {
     }
 
     /// `couchly seen`: take the "done" and "stopped" labels off without opening anything.
-    func markSeen(_ path: String) {
-        let folders = Set(turns.filter { $0.unseen && ($0.folder == path || $0.folder.hasPrefix(path + "/")) }.map(\.folder))
+    func markSeen(_ path: String, _ agent: String) {
+        let folders = Set(turns.filter { $0.unseen && $0.agent == agent && ($0.folder == path || $0.folder.hasPrefix(path + "/")) }.map(\.folder))
         Task {
-            for f in folders { _ = await Self.run(Self.tool, ["seen", f]) }
+            for f in folders { _ = await Self.run(Self.tool, ["seen", f, agent]) }
             await refreshStatus()
         }
     }
@@ -414,6 +427,16 @@ final class Store {
     func openAntigravity(_ path: String) { openAgent("ag", "Antigravity", path) }
     func openCodex(_ path: String) { openAgent("codex", "Codex", path) }
     func openOpenCode(_ path: String) { openAgent("opencode", "OpenCode", path) }
+
+    /// Open a row: Claude's folder, or another agent's session.
+    func open(_ path: String, _ agent: String?) {
+        switch agent {
+        case "codex": openCodex(path)
+        case "agy": openAntigravity(path)
+        case "opencode": openOpenCode(path)
+        default: open(path)
+        }
+    }
 
     private func openAgent(_ cmd: String, _ name: String, _ path: String) {
         message = "Opening \(name) in \((path as NSString).lastPathComponent)…"

@@ -51,12 +51,15 @@ struct ContentView: View {
     /// Most used first, or the order you dragged them into.
     @AppStorage("sortByUse") private var byUse = true
 
-    /// One row per folder: each project's main checkout, then its worktrees.
+    /// One row per session: a folder's own row is Claude's, and every other agent has one under it.
+    /// Each project's main checkout comes first, then its worktrees.
     struct Row: Identifiable {
-        var id: String { place.path }
+        var id: String { agent.map { "\(place.path)#\($0)" } ?? place.path }
         let project: Project
         let place: Place
-        var isMain: Bool { place.path == project.main.path }
+        var agent: String?
+        var isWorktree: Bool { place.path != project.main.path }
+        var isMain: Bool { !isWorktree && agent == nil }
     }
 
     var rows: [Row] {
@@ -67,7 +70,21 @@ struct ContentView: View {
                 if filter == .needsYou { return store.needsYou(t.path) }
                 return filter.seat.map { store.isRunning(t.path, on: $0) } ?? true
             }
-            return [Row(project: p, place: p.main)] + trees.map { Row(project: p, place: $0) }
+            return ([p.main] + trees).flatMap { place in
+                [Row(project: p, place: place)]
+                    + agents(at: place.path).map { Row(project: p, place: place, agent: $0) }
+            }
+        }
+    }
+
+    /// The agents that get a row under this folder, as far as the filter is about them.
+    func agents(at path: String) -> [String] {
+        let all = store.otherAgents(path)
+        return switch filter {
+        case .needsYou: all.filter { store.isUnseen(path, $0) }
+        case .claude: []
+        case .phone: all.filter(store.agents(path, on: .phone).contains)
+        default: all
         }
     }
 
@@ -181,14 +198,20 @@ struct ContentView: View {
                 // mouse-down that drag-to-reorder needs.
                 List(selection: $selection) {
                     ForEach(rows) { r in
-                        PlaceRow(place: r.place,
-                                 title: r.isMain ? r.project.name
-                                     : r.place.branch ?? (r.place.path as NSString).lastPathComponent,
-                                 isMain: r.isMain, daily: r.isMain && r.project.tags.contains("daily"),
-                                 tags: r.isMain ? r.project.tags : [],
-                                 tint: store.windowColor(of: r.place, in: r.project),
-                                 onNewWorktree: r.isMain && r.place.branch != nil ? { newWorktreeFor = r.project } : nil)
-                            .padding(.leading, r.isMain ? 0 : 20)
+                        Group {
+                            if let agent = r.agent {
+                                AgentRow(path: r.place.path, agent: agent)
+                            } else {
+                                PlaceRow(place: r.place,
+                                         title: r.isMain ? r.project.name
+                                             : r.place.branch ?? (r.place.path as NSString).lastPathComponent,
+                                         isMain: r.isMain, daily: r.isMain && r.project.tags.contains("daily"),
+                                         tags: r.isMain ? r.project.tags : [],
+                                         tint: store.windowColor(of: r.place, in: r.project),
+                                         onNewWorktree: r.isMain && r.place.branch != nil ? { newWorktreeFor = r.project } : nil)
+                            }
+                        }
+                            .padding(.leading, (r.isWorktree ? 20 : 0) + (r.agent == nil ? 0 : 20))
                             .listRowBackground(Palette.color(store.color(of: r.project)).map {
                                 RoundedRectangle(cornerRadius: 5).fill($0.opacity(r.isMain ? 0.22 : 0.12))
                                     .padding(.horizontal, 6)
@@ -199,13 +222,15 @@ struct ContentView: View {
                     .onMove(perform: move)
                 }
                 .contextMenu(forSelectionType: String.self) { ids in
-                    if let r = rows.first(where: { ids.contains($0.id) }) { menu(for: r) }
+                    if let r = rows.first(where: { ids.contains($0.id) }) {
+                        if let agent = r.agent { agentMenu(r.place.path, agent) } else { menu(for: r) }
+                    }
                 } primaryAction: { ids in
-                    ids.forEach(store.open)  // double-click or Return
+                    rows.filter { ids.contains($0.id) }.forEach { store.open($0.place.path, $0.agent) }  // double-click or Return
                 }
                 .onChange(of: selection) { _, new in
-                    if let new, NSEvent.modifierFlags.contains(.shift) {
-                        store.open(new)
+                    if NSEvent.modifierFlags.contains(.shift), let r = rows.first(where: { $0.id == new }) {
+                        store.open(r.place.path, r.agent)
                     }
                 }
                 .listStyle(.inset)
@@ -317,14 +342,22 @@ struct ContentView: View {
     }
 
     @ViewBuilder
+    private func agentMenu(_ path: String, _ agent: String) -> some View {
+        Button("Open \(Store.agentNames[agent] ?? agent)") { store.open(path, agent) }
+        if store.isUnseen(path, agent) {
+            Button("Mark as Seen") { store.markSeen(path, agent) }
+        }
+    }
+
+    @ViewBuilder
     private func menu(for r: Row) -> some View {
         let project = r.project
         Button("Open Antigravity") { store.openAntigravity(r.place.path) }
         Button("Open Codex") { store.openCodex(r.place.path) }
         Button("Open OpenCode") { store.openOpenCode(r.place.path) }
         Button(store.speaking == r.place.path ? "Stop Reading" : "Read Last Reply Aloud") { store.speak(r.place.path) }
-        if store.needsYou(r.place.path) && !store.isAsking(r.place.path) {
-            Button("Mark as Seen") { store.markSeen(r.place.path) }
+        if store.isUnseen(r.place.path, "claude") {
+            Button("Mark as Seen") { store.markSeen(r.place.path, "claude") }
         }
         if r.place.branch != nil || !r.isMain {
             Button("Show Changes") { store.showChanges(r.place.path) }
@@ -376,6 +409,36 @@ struct ContentView: View {
     }
 }
 
+/// A session of an agent other than Claude, under its folder's row.
+struct AgentRow: View {
+    @Environment(Store.self) private var store
+    let path: String
+    let agent: String
+
+    var onDesk: Bool { store.agents(path, on: .desk).contains(agent) }
+    var onPhone: Bool { store.agents(path, on: .phone).contains(agent) }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(onDesk || onPhone ? Color.green : Color.clear)
+                .overlay(Circle().strokeBorder(.quaternary, lineWidth: onDesk || onPhone ? 0 : 1))
+                .frame(width: 8, height: 8)
+            AgentLogo(agent: agent)
+            Text(Store.agentNames[agent] ?? agent).lineLimit(1)
+            if onPhone {
+                Image(systemName: "iphone").foregroundStyle(.secondary).font(.caption).help("On the phone")
+            }
+            ForEach(["working", "done", "stopped"], id: \.self) { state in
+                TurnPill(state: state, agents: store.agents(path, state).filter { $0 == agent })
+            }
+            Spacer()
+        }
+        .help(path)
+    }
+}
+
+/// A folder, and Claude's session in it.
 struct PlaceRow: View {
     @Environment(Store.self) private var store
     let place: Place
@@ -387,41 +450,39 @@ struct PlaceRow: View {
     var onNewWorktree: (() -> Void)?
 
     var isRunning: Bool { store.isRunning(place.path) }
-    var onPhone: Bool { store.isRunning(place.path, on: .phone) }
+    var onPhone: Bool {
+        store.isRunning(place.path, on: .phone) || store.agents(place.path, on: .phone).contains("claude")
+    }
     var isAsking: Bool { store.isAsking(place.path) }
-    var deskAgents: [String] { store.agents(place.path, on: .desk) }
-    var phoneAgents: [String] { store.agents(place.path, on: .phone) }
-    var anyAgent: Bool { isRunning || !deskAgents.isEmpty || !phoneAgents.isEmpty }
-    var manyAgents: Bool { Set(deskAgents + phoneAgents).count > 1 }
+    var onDesk: Bool { store.agents(place.path, on: .desk).contains("claude") }
+    var hasClaude: Bool { isRunning || onDesk || onPhone }
     var wasOpen: Bool { store.toReopen.contains(place.path) }
     var doneToday: Bool { place.lastWorked.map(Calendar.current.isDateInToday) ?? false }
 
     var body: some View {
         HStack(spacing: 8) {
             Circle()
-                .fill(anyAgent ? Color.green : wasOpen ? Color.orange : Color.clear)
-                .overlay(Circle().strokeBorder(.quaternary, lineWidth: anyAgent || wasOpen ? 0 : 1))
+                .fill(hasClaude ? Color.green : wasOpen ? Color.orange : Color.clear)
+                .overlay(Circle().strokeBorder(.quaternary, lineWidth: hasClaude || wasOpen ? 0 : 1))
                 .frame(width: 8, height: 8)
-                .help(anyAgent ? "An agent is running here" : wasOpen ? "Was open before the last shutdown" : "")
+                .help(hasClaude ? "Claude is running here" : wasOpen ? "Was open before the last shutdown" : "")
             if !isMain {
                 Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary).font(.caption)
             }
             Text(title).fontWeight(isMain ? .semibold : .regular)
                 .lineLimit(1).layoutPriority(1)  // on a crowded row the labels give way, not the name
-            // Which agents run here: logos for desk windows, then the phone and its agents.
-            AgentLogos(agents: deskAgents, where_: "in a window")
-            if onPhone || !phoneAgents.isEmpty {
+            // Claude's logo for a desk window, then the phone. Other agents have rows of their own.
+            if onDesk { AgentLogos(agents: ["claude"], where_: "in a window") }
+            if onPhone {
                 HStack(spacing: 3) {
                     Image(systemName: "iphone").foregroundStyle(.secondary).font(.caption)
-                    AgentLogos(agents: phoneAgents.isEmpty ? ["claude"] : phoneAgents, where_: "on the phone")
+                    AgentLogos(agents: ["claude"], where_: "on the phone")
                 }
-                .help("On the phone: " + (phoneAgents.isEmpty ? ["claude"] : phoneAgents)
-                    .compactMap { Store.agentNames[$0] }.joined(separator: ", "))
             }
             if isAsking { QuestionPill() }
-            TurnPill(state: "working", agents: store.agents(place.path, "working"), logos: manyAgents)
-            TurnPill(state: "done", agents: store.agents(place.path, "done"), logos: manyAgents)
-            TurnPill(state: "stopped", agents: store.agents(place.path, "stopped"), logos: manyAgents)
+            ForEach(["working", "done", "stopped"], id: \.self) { state in
+                TurnPill(state: state, agents: store.agents(place.path, state).filter { $0 == "claude" })
+            }
             if !isMain, let t = store.trees[place.path] { TreeLabel(tree: t) }
             if isMain, let b = place.branch, b != "main", b != "master" {
                 Text(b).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -614,12 +675,10 @@ struct QuestionPill: View {
 struct TurnPill: View {
     let state: String
     let agents: [String]
-    let logos: Bool
 
     var body: some View {
         if !agents.isEmpty {
             HStack(spacing: 3) {
-                if logos { ForEach(agents, id: \.self) { AgentLogo(agent: $0, size: 11) } }
                 Text(state).font(.caption2)
                     .foregroundStyle(state == "working" ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
             }

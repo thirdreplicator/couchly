@@ -1199,6 +1199,23 @@ def recent_work():
     return recent.rows(listed, lambda path, agent: live.get((path, agent), ("", "")))
 
 
+def agent_states(phone, working, at_desk, desk_asks, unseen):
+    """One folder's sessions, one per agent in AGENTS order: [{agent, state, news, needs}]. The apps
+    give each its own row. phone: the phone's sessions here; working, at_desk: agents at the desk;
+    desk_asks: Claude waits for an answer there; unseen: ended turns nobody has looked at."""
+    out = []
+    for a in AGENTS:
+        mine = [s for s in phone if s.agent == a]
+        ended = {t["state"] for t in unseen if t["agent"] == a}
+        asks = any(getattr(s, "question", None) for s in mine) or (a == "claude" and not mine and desk_asks)
+        state = "asking" if asks else "busy" if a in working or any(s.busy for s in mine) \
+            else "phone" if mine else "desk" if a in at_desk else ""
+        news = "stopped" if "stopped" in ended else "done" if ended else ""
+        if state or news:
+            out.append({"agent": a, "state": state, "news": news, "needs": bool(news) or asks})
+    return out
+
+
 def projects():
     try:
         data = json.loads((DATA / "projects.json").read_text())
@@ -1234,12 +1251,15 @@ def projects():
             else {a for f, ags in desk_agents.items() if inside(f) for a in ags} or {"claude"}
         agents = [a for a in AGENTS if a in found]
         name = os.path.basename(path)
+        at = {a for f, ags in desk_agents.items() if inside(f) for a in ags} \
+            or ({"claude"} if any(inside(f) for f in at_desk) else set())
+        each = agent_states(mine, working, at, any(inside(f) for f in desk_asking), unseen)
         if parent and name.startswith(os.path.basename(parent) + "-"):
             name = name[len(os.path.basename(parent)) + 1:]
         rows.append({"path": path, "name": name, "color": color, "tags": tags,
                      "worktree": bool(parent), "state": state, "agents": agents,
                      "news": news, "newsAgents": [a for a in AGENTS if a in news_agents],
-                     "needs": bool(unseen) or state == "asking",
+                     "needs": bool(unseen) or state == "asking", "sessions": each,
                      "git": os.path.exists(os.path.join(path, ".git"))})
 
     # Couchly only rescans the projects folder when it comes to the front, so a folder
@@ -1490,11 +1510,12 @@ class Handler(BaseHTTPRequestHandler):
         return {"path": dest[0]}
 
     def seen(self, body):
-        """{path}: the person has looked at everything that finished in path (Couchly's Mark as Seen)."""
-        path = body.get("path") or ""
-        for f in {t["folder"] for t in desk_status()[3]
-                  if t["unseen"] and (t["folder"] == path or t["folder"].startswith(path + "/"))}:
-            run([COUCHLY, "seen", f])
+        """{path, agent}: the person has looked at what agent (every agent, without one) finished in path (Couchly's Mark as Seen)."""
+        path, agent = body.get("path") or "", body.get("agent")
+        for f, a in {(t["folder"], t["agent"]) for t in desk_status()[3]
+                     if t["unseen"] and agent in (None, t["agent"])
+                     and (t["folder"] == path or t["folder"].startswith(path + "/"))}:
+            run([COUCHLY, "seen", f, a])
         return {}
 
     def changes(self, body):

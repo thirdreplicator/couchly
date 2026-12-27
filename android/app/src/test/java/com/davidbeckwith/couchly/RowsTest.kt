@@ -18,6 +18,27 @@ class RowsTest {
     }
 
     @Test
+    fun givesEachAgentItsOwnRow() {
+        val rows = Row.parse(JSONArray("""[{"path":"/p/a","name":"a","color":null,"state":"busy","agents":["codex"],"needs":true,
+            "sessions":[{"agent":"codex","state":"busy","news":"","needs":false},{"agent":"agy","state":"","news":"done","needs":true}]},
+            {"path":"/p/b","name":"b","color":null,"state":"desk","sessions":[{"agent":"claude","state":"desk","news":"","needs":false}]},
+            {"path":"/p/c","name":"c","color":null,"state":"","sessions":[]}]"""))
+        assertEquals(listOf("a", "Codex", "Antigravity", "b", "c"), rows.map { it.name })
+        assertEquals(listOf("", "busy", "", "desk", ""), rows.map { it.state })
+        assertEquals(listOf("claude", "codex", "agy", "claude", "claude"), rows.map { it.agent })
+        assertEquals("done", rows[2].news)
+        assertEquals(listOf("a", "Antigravity"), needsYou(rows).map { it.name })
+    }
+
+    @Test
+    fun needsYouKeepsTheWorktreeAboveItsAgent() {
+        val a = Row("a", "a", null, emptyList(), false, "")
+        val w = Row("w", "w", null, emptyList(), true, "")
+        assertEquals(listOf("a", "w", "Codex"),
+            needsYou(listOf(a, w, w.copy(name = "Codex", agent = "codex", needs = true))).map { it.name })
+    }
+
+    @Test
     fun treeLabels() {
         assertEquals("merged", Tree(0, 0, true).label)
         assertEquals("1 changed", Tree(1, 0, true).label)

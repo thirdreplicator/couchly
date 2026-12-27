@@ -239,7 +239,7 @@ private fun Projects(app: App) {
         }
         if (app.onlyNeeds && waiting == 0) Text("Nothing is waiting for you.", color = Dim, modifier = Modifier.padding(14.dp))
         LazyColumn(Modifier.fillMaxSize()) {
-            items(shown, key = { it.path }) { r ->
+            items(shown, key = { "${it.path} ${it.agent}" }) { r ->
                 ProjectRow(r, onNewWorktree = { app.newWorktree(r) }, onChanges = { app.showChanges(r) },
                     onSeen = { app.markSeen(r) }) { agent -> app.open(r.path, agent) }
             }
@@ -394,33 +394,35 @@ private fun WorkRow(w: Work, now: Long, onOpen: () -> Unit) {
     }
 }
 
-/** Tap: Claude. Long press: a menu of the other agents, Mark as Seen, and for git repos Show Changes and New Worktree. */
+/** Tap: the row's agent (Claude, on a folder's own row). Long press: a menu of the other agents, Mark as Seen, and for git repos Show Changes and New Worktree. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ProjectRow(r: Row, onNewWorktree: () -> Unit, onChanges: () -> Unit, onSeen: () -> Unit, onOpen: (String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Column {
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            for ((agent, name) in AGENTS) if (agent != "claude") DropdownMenuItem(
+            for ((agent, name) in AGENTS) if (agent != r.agent) DropdownMenuItem(
                 text = { Text("Open $name") }, onClick = { menu = false; onOpen(agent) })
             if (r.news.isNotEmpty()) DropdownMenuItem(text = { Text("Mark as Seen") }, onClick = { menu = false; onSeen() })
             if (r.git) DropdownMenuItem(text = { Text("Show Changes") }, onClick = { menu = false; onChanges() })
             if (r.git) DropdownMenuItem(text = { Text("New Worktree…") }, onClick = { menu = false; onNewWorktree() })
         }
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)
-            .combinedClickable(onClick = { onOpen("claude") }, onLongClick = { menu = true })) {
+            .combinedClickable(onClick = { onOpen(r.agent) }, onLongClick = { menu = true })) {
             Box(Modifier.width(5.dp).fillMaxHeight().background(r.color?.let { tint(it) } ?: Line))
-            Row(Modifier.weight(1f).padding(start = if (r.worktree) 25.dp else 9.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+            Row(Modifier.weight(1f).padding(start = (if (r.worktree) 25.dp else 9.dp) + (if (r.sub) 16.dp else 0.dp), end = 14.dp,
+                    top = if (r.sub) 9.dp else 12.dp, bottom = if (r.sub) 9.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (r.sub) agentLogo(r.agent)?.let { Image(painterResource(it), null, Modifier.size(16.dp)) }
                 Column(Modifier.weight(1f)) {
-                    Text(r.name, color = if (r.worktree) Color(0xFFC3C7CE) else Ink,
-                        fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(r.name, color = if (r.worktree || r.sub) Color(0xFFC3C7CE) else Ink,
+                        fontSize = if (r.sub) 15.sp else 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     r.tree?.label?.takeIf { it.isNotEmpty() }?.let { Text(it, color = Dim, fontSize = 12.sp, maxLines = 1) }
                 }
-                if (r.tags.isNotEmpty()) Text(r.tags.joinToString(" "), color = Dim, fontSize = 12.sp, maxLines = 1)
+                if (r.tags.isNotEmpty() && !r.sub) Text(r.tags.joinToString(" "), color = Dim, fontSize = 12.sp, maxLines = 1)
                 // "done" says more than "on phone" or "at desk", so it takes their place.
-                if (r.state.isNotEmpty() && (r.news.isEmpty() || r.state == "asking" || r.state == "busy")) StatePill(r.state, r.agents)
-                if (r.news.isNotEmpty()) StatePill(r.news, r.newsAgents)
+                if (r.state.isNotEmpty() && (r.news.isEmpty() || r.state == "asking" || r.state == "busy")) StatePill(r.state, if (r.sub) emptyList() else r.agents)
+                if (r.news.isNotEmpty()) StatePill(r.news, if (r.sub) emptyList() else r.newsAgents)
             }
         }
         HorizontalDivider(color = Line)

@@ -37,15 +37,29 @@ data class Row(val path: String, val name: String, val color: String?, val tags:
                /** "done" or "stopped": work that ended and you have not looked at, and whose it is. */
                val news: String = "", val newsAgents: List<String> = emptyList(),
                /** A question or unseen finished work waits here. */
-               val needs: Boolean = false, val tree: Tree? = null) {
+               val needs: Boolean = false, val tree: Tree? = null,
+               /** Whose session the row is. A folder's own row is Claude's; every other agent gets one under it. */
+               val agent: String = "claude") {
+    val sub get() = agent != "claude"
+
     companion object {
-        fun parse(a: JSONArray) = (0 until a.length()).map { i ->
+        fun parse(a: JSONArray) = (0 until a.length()).flatMap { i ->
             val r = a.getJSONObject(i)
-            Row(r.getString("path"), r.getString("name"), if (r.isNull("color")) null else r.getString("color"),
+            val folder = Row(r.getString("path"), r.getString("name"), if (r.isNull("color")) null else r.getString("color"),
                 strings(r.optJSONArray("tags")), r.optBoolean("worktree"), r.optString("state"),
                 r.optBoolean("git"), strings(r.optJSONArray("agents")), r.optString("news"),
                 strings(r.optJSONArray("newsAgents")), r.optBoolean("needs"),
                 r.optJSONObject("tree")?.let { Tree(it.optInt("dirty"), it.optInt("ahead"), it.optBoolean("merged")) })
+            val sessions = r.optJSONArray("sessions") ?: return@flatMap listOf(folder)  // an older server
+            val rows = (0 until sessions.length()).map { sessions.getJSONObject(it) }.map { s ->
+                val agent = s.getString("agent")
+                val news = s.optString("news")
+                folder.copy(state = s.optString("state"), agents = listOf(agent), news = news,
+                    newsAgents = if (news.isEmpty()) emptyList() else listOf(agent), needs = s.optBoolean("needs"), agent = agent)
+            }
+            val claude = rows.find { !it.sub }
+                ?: folder.copy(state = "", agents = emptyList(), news = "", newsAgents = emptyList(), needs = false)
+            listOf(claude) + rows.filter { it.sub }.map { it.copy(name = AGENTS[it.agent] ?: it.agent, tree = null) }
         }
     }
 }
@@ -56,15 +70,15 @@ data class Tree(val dirty: Int, val ahead: Int, val merged: Boolean) {
         .joinToString(" · ").ifEmpty { if (merged) "merged" else "" }
 }
 
-/** Only the rows that wait for you, each worktree still under its project. */
+/** Only the rows that wait for you, each still under its folder and project. */
 fun needsYou(rows: List<Row>): List<Row> {
     val out = mutableListOf<Row>()
     var project: Row? = null
+    var folder: Row? = null
     for (r in rows) {
-        if (!r.worktree) project = r
-        if (!r.needs) continue
-        if (r.worktree) project?.let { if (it !in out) out += it }
-        out += r
+        if (!r.sub) folder = r
+        if (!r.sub && !r.worktree) project = r
+        if (r.needs) for (x in listOfNotNull(project, folder, r)) if (x !in out) out += x
     }
     return out
 }
@@ -266,7 +280,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
     fun markSeen(r: Row) {
         scope.launch {
             try {
-                Api.obj("/api/seen", JSONObject().put("path", r.path))
+                Api.obj("/api/seen", JSONObject().put("path", r.path).put("agent", r.agent))
                 refresh()
             } catch (e: IOException) {
                 ask = Ask("Could not mark it as seen: ${e.message}", "OK", no = null, error = true)
