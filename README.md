@@ -84,7 +84,13 @@ starts, and new ones along with your next message. All worktrees of a project sh
 
     couchly note "The API now returns cents" --to shop
     couchly notes
+    couchly notes 12
     couchly done 12
+
+To save the agents' context, a message holds at most 2,000 characters, a Claude is shown at most about
+1,500 characters of notes at a time, and one command prints about 6,000. The rest stays readable:
+`couchly notes 12` prints one note whole, and `--full` prints everything. `couchly usage` estimates how many tokens it
+all took in the last week; it stores sizes, not text.
 
 Chat is live, over a WebSocket server on the Mac. A room is any name both sides use; without one it
 is the project's name. An agent that connects later still gets what it missed.

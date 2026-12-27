@@ -93,6 +93,16 @@ class Notes(unittest.TestCase):
         self.assertIn("for beta", self.hook(["claude"], "UserPromptSubmit", "h9"))
         self.assertEqual(self.hook(["/x/share/claude/Claude 2.1.346", "-p", "sum this up"], "SessionStart", "s"), "")
 
+    def test_usage_counts_what_agents_read(self):
+        couchly("u", "note", "count me", "--to", "beta")
+        self.hook(["claude"], "SessionStart", "u2")
+        out = couchly("u", "usage")
+        for part in ("couchly note:", "at start:", "Per session"):
+            self.assertIn(part, out)
+        with m.db() as con:
+            size = con.execute("SELECT bytes FROM shown WHERE reader = ?", (m.session_name("u2"),)).fetchone()[0]
+        self.assertGreater(size, 300)
+
     def test_worktrees_share_the_project(self):
         repo, tree = BASE / "Projects/repo", BASE / "trees/repo-x"
         for cmd in (["init", "-q", str(repo)],
@@ -107,8 +117,25 @@ class Notes(unittest.TestCase):
                 self.assertTrue(m.me().startswith(kind + "-"))
 
     def test_limits(self):
-        self.assertIn("8000 fit", couchly("a", "note", "x" * 8001))
+        self.assertIn("2000 fit", couchly("a", "note", "x" * 2001))
         self.assertIn("No project called nope", couchly("a", "note", "x", "--to", "nope"))
+
+
+    def test_many_long_notes_take_little_room(self):
+        folder = BASE / "Projects/tmp/delta"
+        folder.mkdir()
+        ids = [m.add_note(str(folder), "x", "", f"<{i}>" + "y" * 1900 + "END") for i in range(40)]
+        out = m.session_start("n", str(folder), "startup")
+        self.assertLess(len(out), 2600)
+        self.assertIn("<39>", out)
+        self.assertIn("of 40", out)
+        self.assertEqual(m.session_start("n", str(folder), "resume"), "")
+        self.assertIn("<39>", m.session_start("n", str(folder), "compact"))
+        out = couchly("a", "notes", "delta")
+        self.assertLess(len(out), 6500)
+        self.assertNotIn("END", out)
+        self.assertIn("END", couchly("a", "notes", str(ids[0])))
+        self.assertEqual(couchly("a", "notes", "delta", "--full").count("END"), 40)
 
 
 class Chat(unittest.TestCase):
@@ -138,13 +165,20 @@ class Chat(unittest.TestCase):
     def test_backlog_comes_in_parts_and_whole(self):
         ws, _, _ = m.connect("long", "x", "")
         for i in range(45):
-            ws.send({"type": "say", "text": f"<{i}>" + "✅" * 7000})
+            ws.send({"type": "say", "text": f"<{i}>" + "✅" * 1000})
         ws.close()
         with m.db() as con:  # a reader from before, so nothing is too old for it
             con.execute("INSERT INTO chat_seen VALUES (?, 'long', 0)", (m.session_name("b"),))
-        out = "".join(couchly("b", "chat", "--room", "long") for _ in range(3))
+        parts = [couchly("b", "chat", "--room", "long")]
+        while "Nothing new" not in parts[-1] and len(parts) < 45:
+            parts.append(couchly("b", "chat", "--room", "long"))
+        self.assertLess(max(map(len, parts)), 6500)
+        out = "".join(parts)
         self.assertEqual([i for i in range(45) if out.count(f"<{i}>") != 1], [])
-        self.assertIn("<44>", couchly("b", "chat", "--room", "long", "--history", "200"))
+        out = couchly("b", "chat", "--room", "long", "--history", "200")
+        self.assertIn("<44>", out)
+        self.assertLess(len(out), 6500)
+        self.assertIn("<0>", couchly("b", "chat", "--room", "long", "--history", "200", "--full"))
 
     def test_many_at_once(self):
         ears = [start(f"e{i}", "chat", "--room", "crowd", "--wait", "20") for i in range(8)]

@@ -37,8 +37,9 @@
   couchly unread    SessionStart and UserPromptSubmit hook: print the project's open notes for
                     Claude to read, later only the new ones
   couchly note TEXT [--to PROJECT]  leave a note for the agents that work in a project later
-  couchly notes [PROJECT]   list a project's open notes; `couchly done ID` closes one
+  couchly notes [PROJECT|ID]  list a project's open notes, or read one in full; `couchly done ID` closes one
   couchly chat [TEXT] [--room ROOM] [--wait SECONDS]  talk live with other agents
+  couchly usage [DAYS]      about how many tokens of the agents' context notes and chat took
   couchly chat-server       the chat on its own, for a Mac without the phone server
                     (note, notes, done and chat take --help; see couchly_messages.py)
 
@@ -220,9 +221,11 @@ def unread():
     sid, cwd = data.get("session_id"), data.get("cwd") or os.getcwd()
     if sid and someone_is_there():
         start = data.get("hook_event_name") == "SessionStart"
-        text = couchly_messages.session_start(sid, cwd) if start else couchly_messages.notes_for_hook(sid, cwd, True)
+        text = couchly_messages.session_start(sid, cwd, data.get("source")) if start else couchly_messages.notes_for_hook(sid, cwd, True)
         if text:
             print(text)
+            couchly_messages.count(couchly_messages.session_name(sid), "at start" if start else "with a prompt",
+                                   len(text.encode("utf-8", "replace")))
 
 
 def running():
@@ -1509,7 +1512,7 @@ def main():
         return print(make_worktree(sys.argv[2], " ".join(sys.argv[3:]))[1])
     if cmd == "seen" and len(sys.argv) > 2:
         return mark_seen(*sys.argv[2:4])
-    if cmd in ("note", "notes", "done", "chat"):
+    if cmd in ("note", "notes", "done", "chat", "usage"):
         return couchly_messages.command(sys.argv[1:])
     if cmd == "chat-server":
         return couchly_messages.chat_server()
