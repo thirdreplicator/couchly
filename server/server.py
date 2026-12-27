@@ -39,6 +39,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "mac"))
 from couchly_settings import (DATA, GROUP_FOLDERS, HOME, OPENCODE_MODEL, PATH, PROJECTS,  # noqa: E402
                               SETTINGS, SKIP_PERMISSIONS, find)
+from couchly_messages import CHAT_PORT, DIR as MESSAGES, serve_chat  # noqa: E402
 from recent import Recent  # noqa: E402
 
 PORT = int(SETTINGS["port"])
@@ -76,8 +77,9 @@ AGY = [find("agy"), "--input-format", "stream-json", "--output-format", "stream-
        *(["--dangerously-skip-permissions"] if SKIP_PERMISSIONS else ["--mode", "accept-edits"])]  # the prompt flag goes last, as -p= (see AgySession.start)
 AGY_HISTORY = HOME / ".gemini/antigravity-cli/history.jsonl"  # desk conversations only
 AGY_LOG = DATA / "agy"  # phone conversations: agy keeps no readable copy
-# With checks on, Codex may change files in the project folder and the temp folders only.
-CODEX = [find("codex"), "exec", "--json", "--skip-git-repo-check",
+# With checks on, Codex may change files in the project folder and the temp folders, and leave
+# notes for other agents (`couchly note`). Its sandbox has no network, so it cannot chat.
+CODEX = [find("codex"), "exec", "--json", "--skip-git-repo-check", "--add-dir", str(MESSAGES),
          *(["--dangerously-bypass-approvals-and-sandbox"] if SKIP_PERMISSIONS
            else ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'])]
 CODEX_SESSIONS = HOME / ".codex/sessions"
@@ -1565,6 +1567,11 @@ def main():
         sys.exit("Couchly needs Tailscale: it is how the phone reaches this Mac, and how the "
                  "server knows the phone is yours. Install it from https://tailscale.com/download")
     shutil.rmtree(NAMES, ignore_errors=True)  # links to old agent versions hold their disk space
+    try:
+        serve_chat()  # between agents on this Mac, so it does not wait for Tailscale
+        log(f"agents chat on 127.0.0.1:{CHAT_PORT}")
+    except OSError as e:
+        log(f"no chat between agents: port {CHAT_PORT}: {e}")
     while True:  # Tailscale may not be up yet right after login
         try:
             ip = run([TAILSCALE, "ip", "-4"], 10).strip().splitlines()[0]

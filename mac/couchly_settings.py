@@ -18,6 +18,7 @@ DEFAULTS = {
     "projects_dir": "~/Projects",         # every folder in here is a project
     "group_folders": ["archived", "tmp"],  # folders in projects_dir that hold projects themselves
     "port": 8577,                         # the phone server listens on 127.0.0.1:port
+    "chat_port": 8578,                    # agents on this Mac chat on 127.0.0.1:chat_port
     "https_port": 443,                    # where `tailscale serve` offers it on your tailnet
     "skip_permissions": False,            # true: agents act without asking first
     "opencode_model": "",                 # provider/model for OpenCode; empty = its own default

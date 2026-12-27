@@ -6,7 +6,8 @@ changes the code.
 ## Pieces
 - `mac/`: `Sources/Couchly` is the SwiftUI app, `Sources/couchly-spaces` a small command that reads
   and switches Desktops. `couchly.py` is the `couchly` command; the app, the hooks and the server all
-  call it. `couchly.lua` is the WezTerm part. `couchly_settings.py` holds settings and shared paths.
+  call it. `couchly_messages.py` is the notes and chat between agents: storage, WebSocket server
+  and client. `couchly.lua` is the WezTerm part. `couchly_settings.py` holds settings and shared paths.
 - `server/`: `server.py` (Python standard library only) runs the agents and serves `index.html` and
   the JSON API. `recent.py` makes the Recent page.
 - `android/`: the Kotlin/Compose app. It shows what the server sends.
@@ -16,6 +17,7 @@ changes the code.
 - The server listens on 127.0.0.1 and trusts the login header `tailscale serve` adds. Whoever passes
   those checks has a shell on the Mac, so keep every check and keep it on the tailnet.
 - Permission checks are on by default. `skip_permissions` is the only switch that turns them off.
+- The chat server is for programs on this Mac: 127.0.0.1, a token file, and no request with an Origin.
 - Python runs on the system `/usr/bin/python3` (3.9), with no packages to install.
 - Tests set `COUCHLY_CONFIG` and `COUCHLY_DATA` to scratch folders, so a real install stays as it is.
 
@@ -23,6 +25,7 @@ changes the code.
 - `mac/build.sh` builds and installs the Mac app.
 - `cd android && ./gradlew testDebugUnitTest assembleRelease`
 - `/usr/bin/python3 -m py_compile install.py mac/*.py server/*.py`
+- `/usr/bin/python3 -m unittest discover tests` (notes and chat)
 
 ## Good to know
 - macOS has no public way to move a window to another Desktop. `couchly` switches Desktop first

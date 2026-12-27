@@ -5,7 +5,7 @@
   python3 install.py --uninstall  take all of that out again; settings and sessions stay
 
 What it touches: ~/Applications/Couchly.app, ~/.local/bin/couchly and couchly-spaces, two
-launchd jobs in ~/Library/LaunchAgents, two hooks in ~/.claude/settings.json, and one
+launchd jobs in ~/Library/LaunchAgents, four hooks in ~/.claude/settings.json, and one
 `tailscale serve` address that only your own Tailscale devices can reach.
 """
 import json
@@ -37,10 +37,13 @@ JOBS = {
              "StandardOutPath": str(LOGS / "server.log"), "StandardErrorPath": str(LOGS / "server.log")},
     SAVER: {"ProgramArguments": [str(COMMAND), "save"], "StartInterval": 300, "RunAtLoad": True},
 }
-HOOKS = {
-    "SessionStart": {"command": "$HOME/.local/bin/couchly register 2>/dev/null || true", "timeout": 10},
-    "Stop": {"command": "($HOME/.local/bin/couchly save >/dev/null 2>&1 &); true", "timeout": 5},
-}
+UNREAD = {"command": "$HOME/.local/bin/couchly unread 2>/dev/null || true", "timeout": 10}
+HOOKS = [
+    ("SessionStart", {"command": "$HOME/.local/bin/couchly register 2>/dev/null || true", "timeout": 10}),
+    ("SessionStart", UNREAD),
+    ("UserPromptSubmit", UNREAD),
+    ("Stop", {"command": "($HOME/.local/bin/couchly save >/dev/null 2>&1 &); true", "timeout": 5}),
+]
 
 
 def tailscale(*args):
@@ -108,13 +111,16 @@ def check_ports(name):
     if (web.get("AllowFunnel") or {}).get(f"{name}:{HTTPS_PORT}"):
         sys.exit(f"Port {HTTPS_PORT} is open to the whole internet (Tailscale Funnel). "
                  f"Turn that off first: tailscale funnel --https={HTTPS_PORT} off")
-    if not (AGENTS / f"{SERVER}.plist").exists() and listening():
-        sys.exit(f"Port {PORT} is taken. Put another \"port\" in {CONFIG / 'settings.json'} and run this again.")
+    if not (AGENTS / f"{SERVER}.plist").exists():
+        for key in ("port", "chat_port"):
+            if listening(SETTINGS[key]):
+                sys.exit(f"Port {SETTINGS[key]} is taken. Put another \"{key}\" in {CONFIG / 'settings.json'} "
+                         "and run this again.")
 
 
-def listening():
+def listening(port=PORT):
     try:
-        socket.create_connection(("127.0.0.1", PORT), 1).close()
+        socket.create_connection(("127.0.0.1", port), 1).close()
         return True
     except OSError:
         return False
@@ -130,14 +136,14 @@ def link_command():
 
 
 def set_hooks(on):
-    """Put Couchly's two hooks into Claude Code's settings (or take them out); the rest stays."""
+    """Put Couchly's hooks into Claude Code's settings (or take them out); the rest stays."""
     text = CLAUDE_SETTINGS.read_text() if CLAUDE_SETTINGS.exists() else "{}"
     try:
         s = json.loads(text)
     except ValueError:
         sys.exit(f"{CLAUDE_SETTINGS} is not valid JSON, so it was left alone. Fix it and run this again.")
     hooks = s.setdefault("hooks", {})
-    for event, hook in HOOKS.items():
+    for event, hook in HOOKS:
         groups = []
         for g in hooks.get(event, []):
             kept = [h for h in g.get("hooks", []) if h.get("command") != hook["command"]]

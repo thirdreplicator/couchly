@@ -33,7 +33,7 @@ around, so install that first.
     python3 install.py
 
 Keep the folder: the installed parts run from it. The installer builds the Mac app, starts the
-phone server, adds two hooks to `~/.claude/settings.json` (it saves a copy of that file first),
+phone server, adds four hooks to `~/.claude/settings.json` (it saves a copy of that file first),
 and prints the address to use on your phone. Run it again after a `git pull` to update.
 
 Three optional steps make the Mac side better:
@@ -70,12 +70,33 @@ Agents start with their permission checks on. Each one handles them in its own w
 | Agent | On the phone, with checks on |
 | --- | --- |
 | Claude Code | Asks you on the phone: Allow, Allow for this session, or Deny |
-| Codex | Works in the project folder and temp folders; its sandbox blocks writing elsewhere |
+| Codex | Works in the project folder and temp folders, and can leave notes for other agents; its sandbox blocks writing elsewhere |
 | Antigravity | Edits files; commands that need a yes are refused |
 | OpenCode | Follows its own settings; whatever they say to ask about is refused |
 
 To let every agent act without asking, set `skip_permissions` to `true`. An agent can then do
 anything your Mac user can do.
+
+## Agents can talk to each other
+
+Notes wait in a project until someone closes them. A Claude reads its project's open notes when it
+starts, and new ones along with your next message. All worktrees of a project share its notes.
+
+    couchly note "The API now returns cents" --to shop
+    couchly notes
+    couchly done 12
+
+Chat is live, over a WebSocket server on the Mac. A room is any name both sides use; without one it
+is the project's name. An agent that connects later still gets what it missed.
+
+    couchly chat "Is the new endpoint up?" --room shop --wait 100
+    couchly chat --room shop --history
+
+Claude learns these commands when it starts. For the other agents, add a line about `couchly note`,
+`couchly notes` and `couchly chat` to their `AGENTS.md`. Codex can chat from the phone only with
+`skip_permissions` on, because its sandbox has no network. You can use the same commands yourself in
+a terminal; add `--as` and your name. Agents are told that notes and chat come from other agents and
+approve nothing on your behalf.
 
 ## Settings
 
@@ -87,6 +108,7 @@ Values shown are the defaults.
   "projects_dir": "~/Projects",
   "group_folders": ["archived", "tmp"],
   "port": 8577,
+  "chat_port": 8578,
   "https_port": 443,
   "skip_permissions": false,
   "opencode_model": ""

@@ -34,6 +34,13 @@
   couchly tts [VOICE]       Markdown on stdin -> mp3 on stdout (for the phone server);
                     --list prints the voice names
   couchly register  SessionStart hook: record which session this Claude runs
+  couchly unread    SessionStart and UserPromptSubmit hook: print the project's open notes for
+                    Claude to read, later only the new ones
+  couchly note TEXT [--to PROJECT]  leave a note for the agents that work in a project later
+  couchly notes [PROJECT]   list a project's open notes; `couchly done ID` closes one
+  couchly chat [TEXT] [--room ROOM] [--wait SECONDS]  talk live with other agents
+  couchly chat-server       the chat on its own, for a Mac without the phone server
+                    (note, notes, done and chat take --help; see couchly_messages.py)
 
 Settings: ~/.config/couchly/settings.json (see couchly_settings.py).
 
@@ -76,6 +83,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import couchly_messages  # noqa: E402
 from couchly_settings import DATA, HOME, KEYS, OPENCODE_MODEL, SKIP_PERMISSIONS, find
 
 LIVE = DATA / "live"
@@ -184,6 +192,37 @@ def register():
         pid = info[0]
         if pid <= 1:
             return
+
+
+# Any Claude process, also one started through a link such as ".../Claude 2.1.346".
+ANY_CLAUDE = re.compile(r"^(?:.*?/[^/]*\bClaude \d[\d.]*\)?|\S*/\.local/share/claude/versions/\S+"
+                        r"|(?:\S*/)?claude)(?=\s|$)")
+
+
+def someone_is_there():
+    """True when a person talks to the Claude that ran this hook, at the desk or on the phone.
+    A script's `claude -p` should get the prompt it was given and nothing more."""
+    pid = os.getppid()
+    for _ in range(10):
+        info = ps(pid)
+        if not info:
+            return False
+        m = ANY_CLAUDE.search(info[1])
+        if m:
+            args = info[1][m.end():].split()
+            return "--permission-prompt-tool" in args or not {"-p", "--print"} & set(args)
+        pid = info[0]
+    return False
+
+
+def unread():
+    data = json.load(sys.stdin)
+    sid, cwd = data.get("session_id"), data.get("cwd") or os.getcwd()
+    if sid and someone_is_there():
+        start = data.get("hook_event_name") == "SessionStart"
+        text = couchly_messages.session_start(sid, cwd) if start else couchly_messages.notes_for_hook(sid, cwd, True)
+        if text:
+            print(text)
 
 
 def running():
@@ -1470,13 +1509,17 @@ def main():
         return print(make_worktree(sys.argv[2], " ".join(sys.argv[3:]))[1])
     if cmd == "seen" and len(sys.argv) > 2:
         return mark_seen(*sys.argv[2:4])
+    if cmd in ("note", "notes", "done", "chat"):
+        return couchly_messages.command(sys.argv[1:])
+    if cmd == "chat-server":
+        return couchly_messages.chat_server()
     if cmd == "trees":
         return trees(sys.argv[2:])
     if cmd in ("diff", "open", "ag", "codex", "opencode", "session", "close", "speak", "changes") and len(sys.argv) > 2:
         return {"open": open_folder, "ag": open_agy, "codex": open_codex, "opencode": open_opencode,
                 "session": session, "diff": show_diff, "changes": changes,
                 "close": close_folder, "speak": speak}[cmd](sys.argv[2])
-    {"register": register, "save": save, "restore": restore, "list": show, "quit": quit_all,
+    {"register": register, "unread": unread, "save": save, "restore": restore, "list": show, "quit": quit_all,
      "status": status, "tts": tts_stdout}.get(cmd, lambda: sys.exit(__doc__))()
 
 
