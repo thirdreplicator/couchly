@@ -79,9 +79,8 @@ AGY_HISTORY = HOME / ".gemini/antigravity-cli/history.jsonl"  # desk conversatio
 AGY_LOG = DATA / "agy"  # phone conversations: agy keeps no readable copy
 # With checks on, Codex may change files in the project folder and the temp folders, and leave
 # notes for other agents (`couchly note`). Its sandbox has no network, so it cannot chat.
-CODEX = [find("codex"), "exec", "--json", "--skip-git-repo-check", "--add-dir", str(MESSAGES),
-         *(["--dangerously-bypass-approvals-and-sandbox"] if SKIP_PERMISSIONS
-           else ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'])]
+CODEX = [find("codex"), "app-server"]
+CODEX_THREAD = {"approvalPolicy": "never", "sandbox": "danger-full-access" if SKIP_PERMISSIONS else "workspace-write"}
 CODEX_SESSIONS = HOME / ".codex/sessions"
 # With checks on, OpenCode turns down whatever its own settings say to ask about.
 OPENCODE = [find("opencode"), "run", "--format", "json", *(["--auto"] if SKIP_PERMISSIONS else []),
@@ -640,8 +639,35 @@ class AgentSession(Session):
 
 
 class CodexSession(AgentSession):
-    """`codex exec` runs one turn and exits; each message resumes the thread."""
+    """One `codex app-server` per turn; it exits when the turn ends, so the desk can have the
+    thread. A message sent during a turn steers it. The protocol is JSON lines both ways
+    (`codex app-server generate-ts --out DIR` writes its types)."""
     agent = "codex"
+
+    def __init__(self, folder):
+        super().__init__(folder)
+        self.turn = None      # the running turn's id
+        self.asked, self.replies, self.then = 0, {}, {}
+
+    def ask(self, method, params, timeout=60, then=None):
+        """Codex's answer to one request. `then` runs when a yes arrives, before any later event."""
+        with self.lock:
+            proc = self.proc
+            self.asked += 1
+            rid = self.asked
+            if then:
+                self.then[rid] = then
+        sent = self.write({"id": rid, "method": method, "params": params})
+        with self.lock:
+            if sent:
+                self.lock.wait_for(lambda: rid in self.replies or self.proc is not proc, timeout)
+            self.then.pop(rid, None)
+            r = self.replies.pop(rid, None)
+        if r is None:
+            raise RuntimeError("Codex did not answer." if sent and self.proc is proc else "Codex quit.")
+        if "error" in r:
+            raise RuntimeError(r["error"].get("message") or "Codex refused.")
+        return r.get("result") or {}
 
     def thread(self):
         if self.conv or self.new:
@@ -677,7 +703,7 @@ class CodexSession(AgentSession):
                                      if isinstance(c, dict) and c.get("type") in ("input_text", "output_text")).strip()
                     images = sum(1 for c in p.get("content") or [] if isinstance(c, dict) and c.get("type") == "input_image")
                     if p["role"] == "user":
-                        if text.startswith("<"):
+                        if text.startswith(("<", "# AGENTS.md instructions")):
                             continue  # context Codex adds, not something typed
                         items.append({"kind": "user", "text": text, "images": images})
                     elif text:
@@ -693,8 +719,20 @@ class CodexSession(AgentSession):
         return items[-limit:]
 
     def prompt(self, text, images, fresh):
+        if fresh and self.busy:
+            return "Codex is still working. Press Stop first, then start a new conversation."
+        said = [{"type": "localImage", "path": p} for p in save_images(images)]
+        said.append({"type": "text", "text": text or "Look at the attached image.", "text_elements": []})
         if self.busy:
-            return "Codex is still working on the last message. Wait for it, or press Stop."
+            try:
+                self.ask("turn/steer", {"threadId": self.conv, "expectedTurnId": self.turn, "input": said},
+                         then=lambda: self.emit("user", text=text, images=len(images)))
+                note_phone_prompt(self.folder, self.agent)
+                return None
+            except RuntimeError as e:
+                if self.busy:
+                    return f"Codex could not take a message right now: {e} Wait for it, or press Stop."
+                # The turn ended just before the message got there, so it starts the next one.
         proc = self.proc
         if proc:
             try:
@@ -704,43 +742,67 @@ class CodexSession(AgentSession):
         if fresh:
             self.conv, self.new = None, True
             self.emit("fresh")
-        args = list(CODEX)
         tid = self.thread()
-        if tid:
-            args.append("resume")
-        args += [f"--image={p}" for p in save_images(images)]
-        args += ([tid] if tid else []) + ["-"]
         LOGS.mkdir(parents=True, exist_ok=True)
         env = login_env()
-        proc = subprocess.Popen(named(args, self.folder, "codex", env), cwd=self.folder, env=env, stdin=subprocess.PIPE,
+        proc = subprocess.Popen(named(list(CODEX), self.folder, "codex", env), cwd=self.folder, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=open(LOGS / "codex.err", "ab"),
                                 text=True, encoding="utf-8", errors="replace", bufsize=1,
                                 start_new_session=True)
-        proc.stdin.write(text or "Look at the attached image.")
-        proc.stdin.close()
         log("started codex", self.folder, "pid", proc.pid, "resume", tid or "new")
+        self.turn = None
         self.turn_started(proc, text, images)
+        try:
+            self.ask("initialize", {"clientInfo": {"name": "couchly", "title": "Couchly", "version": "1"}})
+            self.write({"method": "initialized"})
+            where = {"cwd": self.folder, **CODEX_THREAD}
+            opened = self.ask("thread/resume", {"threadId": tid, "excludeTurns": True, **where}) if tid \
+                else self.ask("thread/start", where)
+            self.conv = opened["thread"]["id"]
+            turn = {"threadId": self.conv, "input": said}
+            box = opened.get("sandbox") or {}
+            if box.get("type") == "workspaceWrite":
+                turn["sandboxPolicy"] = {**box, "writableRoots": [*box.get("writableRoots", []), str(MESSAGES)]}
+            self.turn = self.ask("turn/start", turn)["turn"]["id"]
+        except RuntimeError as e:
+            self.finish(False, str(e))
+            self.kill()
 
     def handle(self, m):
-        t, item = m.get("type"), m.get("item") or {}
-        if t == "thread.started" and m.get("thread_id"):
-            self.conv = m["thread_id"]
-        elif t == "item.started" and item.get("type") == "command_execution":
+        method, rid = m.get("method"), m.get("id")
+        if rid is not None and method:  # it asks us something; there is nobody here to ask
+            self.write({"id": rid, "error": {"code": -32601, "message": "not supported"}})
+            return
+        if rid is not None:
+            with self.lock:
+                then = self.then.pop(rid, None)
+                if then and "error" not in m:
+                    then()
+                self.replies[rid] = m
+                self.lock.notify_all()
+            return
+        p = m.get("params") or {}
+        if p.get("threadId") != self.conv:
+            return  # a helper Codex started has a thread of its own
+        item = p.get("item") or {}
+        k = item.get("type")
+        if method == "item/started" and k == "commandExecution":
             self.emit("tool", name="shell", detail=str(item.get("command", ""))[:160])
-        elif t == "item.completed":
-            k = item.get("type")
-            if k == "agent_message" and item.get("text", "").strip():
+        elif method == "item/completed":
+            if k == "agentMessage" and item.get("text", "").strip():
                 self.emit("text", text=item["text"])
-            elif k == "file_change":
+            elif k == "fileChange":
                 files = [os.path.basename(c.get("path", "")) for c in item.get("changes") or []]
                 self.emit("tool", name="edit", detail=", ".join(files)[:160])
-            elif k in ("mcp_tool_call", "web_search"):
-                self.emit("tool", name=item.get("tool") or k, detail=str(item.get("query") or item.get("server") or "")[:160])
-        elif t == "turn.completed":
-            self.finish()
-        elif t in ("turn.failed", "error"):
-            err = m.get("error")
-            self.finish(False, (err.get("message") if isinstance(err, dict) else None) or m.get("message") or "Codex failed.")
+            elif k in ("mcpToolCall", "webSearch"):
+                self.emit("tool", name=item.get("tool") or "web_search", detail=str(item.get("query") or item.get("server") or "")[:160])
+        elif method == "turn/completed":
+            turn = p.get("turn") or {}
+            self.finish(turn.get("status") == "completed", (turn.get("error") or {}).get("message") or "Codex stopped before it was done.")
+            try:
+                self.proc.stdin.close()  # Codex saves and exits
+            except (OSError, AttributeError):
+                pass
 
 
 class AgySession(AgentSession):

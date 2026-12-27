@@ -174,7 +174,7 @@ class CodexTalk(Talk):
         p = m.get("payload") or {}
         kind = p.get("type")
         if m.get("type") == "session_meta" and not self.cwd:
-            self.cwd, self.desk = p.get("cwd"), p.get("originator") != "codex_exec"
+            self.cwd, self.desk = p.get("cwd"), p.get("originator") not in ("codex_exec", "couchly")
             self.skip = p.get("thread_source") == "subagent"  # Codex's own helpers
         elif kind == "task_complete":
             self.end = "done"

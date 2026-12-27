@@ -25,7 +25,7 @@ changes the code.
 - `mac/build.sh` builds and installs the Mac app.
 - `cd android && ./gradlew testDebugUnitTest assembleRelease`
 - `/usr/bin/python3 -m py_compile install.py mac/*.py server/*.py`
-- `/usr/bin/python3 -m unittest discover tests` (notes, chat and list rows)
+- `/usr/bin/python3 -m unittest discover tests` (notes, chat, list rows and Codex)
 
 ## Good to know
 - macOS has no public way to move a window to another Desktop. `couchly` switches Desktop first
@@ -35,6 +35,8 @@ changes the code.
 - The lists show one row per session, in the order Claude, Codex, Antigravity, other. A folder's own
   row is Claude's; `agent_states()` in `server.py` and `agents(at:)` in the Mac app add the rest.
 - Rows in the Mac list reorder by drag only while they have no tap gestures of their own.
+- A phone Codex is one `codex app-server` per turn (`CodexSession`): `turn/steer` takes messages sent during
+  the turn, and it exits at the end so a desk window can have the conversation.
 - Phone agents run through a hard link named after the project, so Activity Monitor shows whose
   process it is.
 - Set `COUCHLY_SIGN_IDENTITY` when building often, so macOS keeps the Accessibility permission.

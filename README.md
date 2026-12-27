@@ -74,6 +74,8 @@ Agents start with their permission checks on. Each one handles them in its own w
 | Antigravity | Edits files; commands that need a yes are refused |
 | OpenCode | Follows its own settings; whatever they say to ask about is refused |
 
+You can send Claude and Codex another message while they work, and they take it into account right away.
+
 To let every agent act without asking, set `skip_permissions` to `true`. An agent can then do
 anything your Mac user can do.
 
