@@ -188,9 +188,10 @@ data class Question(val qid: String, val items: List<Item>) {
     }
 }
 
-/** A question at the bottom of the screen. `typed` adds a text box, starting with `start`; its text goes to `then`. */
+/** A question in the middle of the screen, or with `error` a problem, which can be copied.
+ *  `typed` adds a text box, starting with `start`; its text goes to `then`. */
 data class Ask(val text: String, val yes: String, val no: String? = "Cancel", val typed: Boolean = false,
-               val start: String = "", val then: (String) -> Unit = {})
+               val start: String = "", val error: Boolean = false, val then: (String) -> Unit = {})
 
 /** What was typed as a web address: "" for nothing, https:// added when missing, null when it can't be one. */
 fun webAddress(typed: String): String? {
@@ -236,7 +237,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
     var address by mutableStateOf(address)  // "" until it is given; the first screen asks for it
         private set
     var rows by mutableStateOf<List<Row>>(emptyList())
-    var rowsError by mutableStateOf<String?>(null)
+    var rowsError by mutableStateOf<IOException?>(null)
     var filter by mutableStateOf("")
     var chat by mutableStateOf<Chat?>(null)
     var ask by mutableStateOf<Ask?>(null)
@@ -268,7 +269,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
                 Api.obj("/api/seen", JSONObject().put("path", r.path))
                 refresh()
             } catch (e: IOException) {
-                ask = Ask("Could not mark it as seen: ${e.message}", "OK", no = null)
+                ask = Ask("Could not mark it as seen: ${e.message}", "OK", no = null, error = true)
             }
         }
     }
@@ -279,7 +280,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
             recent = Work.parse(Api.recent())
             recentError = null
         } catch (e: IOException) {
-            recentError = "Cannot reach the Mac: ${e.message}"
+            recentError = e.message ?: "$e"
         }
     }
 
@@ -314,7 +315,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
             rows = Row.parse(Api.projects())
             rowsError = null
         } catch (e: IOException) {
-            rowsError = "Cannot reach the Mac: ${e.message}"
+            rowsError = e
         }
     }
 
@@ -363,7 +364,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
                 c.toEnd++
                 return
             } catch (e: IOException) {
-                c.banner = "Cannot reach the Mac: ${e.message}"
+                c.banner = e.message ?: "$e"
                 delay(3000)
             }
         }
@@ -371,6 +372,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
 
     /** Returns when the server says to load again; reconnects on its own when the line drops. */
     private suspend fun follow(c: Chat) {
+        var drops = 0  // in a row
         while (true) {
             var reset = false
             try {
@@ -380,13 +382,14 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
                         !reset
                     }
                     .collect { (id, e) ->
-                        if (c.banner == RECONNECTING) c.banner = ""
+                        if (drops > 0) { c.banner = ""; drops = 0 }
                         if (id != null) c.after = id
                         on(c, e)
                     }
                 if (reset) return
             } catch (e: IOException) {
-                c.banner = RECONNECTING
+                // A short drop is normal on a phone. After a few, say what is wrong.
+                c.banner = if (++drops < 4) RECONNECTING else e.message ?: "$e"
                 delay(2000)
             }
         }
@@ -539,7 +542,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
                 try {
                     open(Api.obj("/api/new", JSONObject().put("name", name)).getString("path"))
                 } catch (e: IOException) {
-                    ask = Ask(e.message ?: "Could not make the project.", "OK", no = null)
+                    ask = Ask(e.message ?: "Could not make the project.", "OK", no = null, error = true)
                 }
             }
         }
@@ -559,7 +562,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
                 try {
                     c.link = Api.obj("/api/link", JSONObject().put("path", c.path).put("link", link)).getString("link")
                 } catch (e: IOException) {
-                    ask = Ask(e.message ?: "Could not save the link.", "Try again") { editLink(c, text) }
+                    ask = Ask(e.message ?: "Could not save the link.", "Try again", error = true) { editLink(c, text) }
                 }
             }
         }
@@ -579,7 +582,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
                     refresh()
                     open(path)
                 } catch (e: IOException) {
-                    ask = Ask(e.message ?: "Could not make the worktree.", "OK", no = null)
+                    ask = Ask(e.message ?: "Could not make the worktree.", "OK", no = null, error = true)
                 }
             }
         }

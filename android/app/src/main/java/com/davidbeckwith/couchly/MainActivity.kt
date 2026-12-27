@@ -234,8 +234,8 @@ private fun Projects(app: App) {
         if (waiting > 0 || app.onlyNeeds) NeedsButton(waiting, app.onlyNeeds) { app.onlyNeeds = !app.onlyNeeds }
         val shown = (if (app.onlyNeeds) needsYou(app.rows) else app.rows).filter { f.isEmpty() || "${it.path} ${it.tags.joinToString(" ")}".lowercase().contains(f) }
         app.rowsError?.let {
-            Text(it, color = Dim, modifier = Modifier.padding(14.dp))
-            TextButton({ app.editAddress() }) { Text("Change the Mac's address", color = Accent) }
+            ErrorText(it.message ?: "$it", Modifier.padding(14.dp))
+            if (it is Trouble && it.address) TextButton({ app.editAddress() }) { Text("Change the Mac's address", color = Accent) }
         }
         if (app.onlyNeeds && waiting == 0) Text("Nothing is waiting for you.", color = Dim, modifier = Modifier.padding(14.dp))
         LazyColumn(Modifier.fillMaxSize()) {
@@ -288,7 +288,7 @@ private fun ChangesScreen(page: Changes, onClose: () -> Unit) {
                 Text("Changes since main", fontSize = 12.sp, color = Dim)
             }
         }
-        page.error?.let { Text(it, color = Err, modifier = Modifier.padding(14.dp)) }
+        page.error?.let { ErrorText(it, Modifier.padding(14.dp)) }
         val files = page.files
         if (files == null) {
             if (page.error == null) Text("Loading…", color = Dim, modifier = Modifier.padding(14.dp))
@@ -352,7 +352,7 @@ private fun RecentScreen(app: App) {
             Text("Recent work", Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ink)
             Text("✕", fontSize = 20.sp, color = Dim, modifier = Modifier.clickable { app.showRecent = false }.padding(horizontal = 8.dp, vertical = 4.dp))
         }
-        app.recentError?.let { Text(it, color = Dim, modifier = Modifier.padding(14.dp)) }
+        app.recentError?.let { ErrorText(it, Modifier.padding(14.dp)) }
         val all = app.recent
         if (all == null) {
             if (app.recentError == null) Text("Loading…", color = Dim, modifier = Modifier.padding(14.dp))
@@ -480,7 +480,7 @@ private fun ChatScreen(app: App, c: Chat) {
                 else try {
                     context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(c.link)))
                 } catch (e: android.content.ActivityNotFoundException) {
-                    app.ask = Ask("No app on this phone opens ${c.link}", "OK", no = null)
+                    app.ask = Ask("No app on this phone opens ${c.link}", "OK", no = null, error = true)
                 }
             }.padding(vertical = 6.dp), color = if (c.link.isEmpty()) Ink else Accent, fontWeight = FontWeight.SemiBold,
                 textDecoration = if (c.link.isEmpty()) null else androidx.compose.ui.text.style.TextDecoration.Underline,
@@ -492,8 +492,9 @@ private fun ChatScreen(app: App, c: Chat) {
                 .padding(horizontal = 10.dp, vertical = 4.dp))
         }
         if (c.banner.isNotEmpty()) {
-            Text(c.banner, color = Color(0xFFE9C98A), fontSize = 14.sp,
-                modifier = Modifier.fillMaxWidth().background(Color(0xFF33291A)).padding(horizontal = 14.dp, vertical = 8.dp))
+            val box = Modifier.fillMaxWidth().background(Color(0xFF33291A)).padding(horizontal = 14.dp, vertical = 8.dp)
+            if (c.banner == DESK || c.banner == RECONNECTING) Text(c.banner, color = Color(0xFFE9C98A), fontSize = 14.sp, modifier = box)
+            else ErrorText(c.banner, box, Color(0xFFE9C98A), 14.sp)
         }
         CompositionLocalProvider(LocalFolder provides (c.folder ?: c.path)) { Log(c, Modifier.weight(1f)) }
         // Claude is blocked until this is answered, so it takes the message box's place.
@@ -553,7 +554,7 @@ private fun EntryView(e: Entry) {
                     modifier = Modifier.align(Alignment.End).padding(top = 4.dp, end = 8.dp))
             }
             if (Speaker.current == e.raw) Speaker.error?.let {
-                Text(it, color = Err, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                ErrorText(it, Modifier.padding(top = 4.dp), size = 13.sp)
             }
         }
         is Entry.Tool -> SelectionContainer {
@@ -562,11 +563,21 @@ private fun EntryView(e: Entry) {
                 append(" "); append(e.detail)
             }, color = Dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 4.dp))
         }
-        is Entry.Note -> SelectionContainer {
-            Text(e.text, color = if (e.err) Err else Dim, fontSize = 13.sp,
-                textAlign = if (e.err) TextAlign.Start else TextAlign.Center,
+        is Entry.Note -> if (e.err) ErrorText(e.text, Modifier.fillMaxWidth().padding(bottom = 12.dp), size = 13.sp)
+        else SelectionContainer {
+            Text(e.text, color = Dim, fontSize = 13.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp))
         }
+    }
+}
+
+/** Every error in the app: the text can be selected, and Copy takes all of it. */
+@Composable
+private fun ErrorText(text: String, modifier: Modifier = Modifier, color: Color = Err,
+                      size: androidx.compose.ui.unit.TextUnit = 15.sp) {
+    Column(modifier) {
+        SelectionContainer { Text(text, color = color, fontSize = size) }
+        CopyButton(text)
     }
 }
 
@@ -669,6 +680,7 @@ private fun NetImage(b: Md.Image) {
     }
     var big by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf<String?>(null) }  // a Download or Share
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val shape = RoundedCornerShape(8.dp)
@@ -676,7 +688,11 @@ private fun NetImage(b: Md.Image) {
     fun act(what: String, job: suspend () -> String?) {
         menu = false
         scope.launch {
-            val msg = try { job() } catch (e: Exception) { "$what failed: ${e.message ?: e}" }
+            val msg = try { job() } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                failed = "$what failed: ${e.message ?: e}"
+                null
+            }
             if (msg != null) android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -688,11 +704,15 @@ private fun NetImage(b: Md.Image) {
             DropdownMenuItem({ Text("Share") }, onClick = { act("Share") { Saver.share(context, b.src, url); null } })
         }
     }
+    failed?.let {
+        AlertDialog({ failed = null }, containerColor = Panel, text = { ErrorText(it) },
+            confirmButton = { TextButton({ failed = null }) { Text("OK", color = Accent) } })
+    }
     when (val s = state) {
         Loaded.Wait -> Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().height(160.dp).clip(shape).background(Panel),
             contentAlignment = Alignment.Center) { Text(b.alt.ifEmpty { "Picture" }, color = Dim, fontSize = 13.sp) }
-        is Loaded.Failed -> Text("Picture not shown (${b.alt.ifEmpty { b.src }}): ${s.why}", color = Err, fontSize = 13.sp,
-            modifier = Modifier.padding(vertical = 4.dp))
+        is Loaded.Failed -> ErrorText("Picture not shown (${b.alt.ifEmpty { b.src }}): ${s.why}",
+            Modifier.padding(vertical = 4.dp), size = 13.sp)
         is Loaded.Got -> {
             val img = remember(s.bmp) { s.bmp.asImageBitmap() }
             Box {
@@ -942,7 +962,7 @@ private fun AskDialog(app: App, a: Ask) {
         containerColor = Panel,
         text = {
             Column {
-                Text(a.text, color = Ink, fontSize = 16.sp)
+                if (a.error) ErrorText(a.text, color = Ink, size = 16.sp) else Text(a.text, color = Ink, fontSize = 16.sp)
                 if (a.typed) {
                     Spacer(Modifier.height(16.dp))
                     Field(typed, { typed = it }, "", Modifier.fillMaxWidth().widthIn(min = 200.dp), singleLine = true,

@@ -52,7 +52,13 @@ fun macAddress(typed: String): String? {
 }
 
 object Api {
-    private fun raw(path: String, body: JSONObject?): Pair<Int, String> {
+    /** Runs a request to the Mac; a connection that fails comes out as a `Trouble`. */
+    private inline fun <T> toMac(request: () -> T): T =
+        try { request() } catch (e: IOException) { throw trouble(e, BASE) }
+
+    private fun said(reply: String) = runCatching { JSONObject(reply).optString("error") }.getOrNull()
+
+    private fun raw(path: String, body: JSONObject?): Pair<Int, String> = toMac {
         val c = URL(BASE + path).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 10_000
@@ -66,7 +72,7 @@ object Api {
             val code = c.responseCode
             val text = (if (code < 400) c.inputStream else c.errorStream)
                 ?.bufferedReader()?.use { it.readText() } ?: ""
-            return code to text
+            code to text
         } finally {
             c.disconnect()
         }
@@ -76,15 +82,15 @@ object Api {
     suspend fun obj(path: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
         val (code, text) = raw(path, body)
         val j = try { JSONObject(text) } catch (e: JSONException) {
-            throw IOException(if (code >= 400) "HTTP $code" else "The Mac sent something unreadable.")
+            throw if (code >= 400) trouble(code, null, BASE) else unreadable(BASE)
         }
         val err = j.optString("error")
-        if (code >= 400 || err.isNotEmpty()) throw IOException(err.ifEmpty { "HTTP $code" })
+        if (code >= 400 || err.isNotEmpty()) throw trouble(code, err, BASE)
         j
     }
 
     /** A reply read out loud by the Mac, as mp3 bytes. */
-    suspend fun speech(text: String, voice: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun speech(text: String, voice: String): ByteArray = withContext(Dispatchers.IO) { toMac {
         val c = URL("$BASE/api/speak").openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 10_000
@@ -96,14 +102,14 @@ object Api {
             val code = c.responseCode
             if (code >= 400) {
                 val err = c.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-                throw IOException(if (code == 404) "The Mac's server needs a restart for this"
-                    else runCatching { JSONObject(err).optString("error") }.getOrNull()?.ifEmpty { null } ?: "HTTP $code")
+                throw if (code == 404) IOException("The Mac's server needs a restart for this")
+                    else trouble(code, said(err), BASE)
             }
             c.inputStream.use { it.readBytes() }
         } finally {
             c.disconnect()
         }
-    }
+    } }
 
     /** The voices the Mac can read with, which one it uses by default, and each one's
      *  price in US cents per 1,000 characters (missing if the Mac does not say). */
@@ -123,8 +129,8 @@ object Api {
 
     private suspend fun list(path: String): JSONArray = withContext(Dispatchers.IO) {
         val (code, text) = raw(path, null)
-        if (code >= 400) throw IOException(runCatching { JSONObject(text).optString("error") }.getOrNull() ?: "HTTP $code")
-        try { JSONArray(text) } catch (e: JSONException) { throw IOException("The Mac sent something unreadable.") }
+        if (code >= 400) throw trouble(code, said(text), BASE)
+        try { JSONArray(text) } catch (e: JSONException) { throw unreadable(BASE) }
     }
 
     /**
@@ -140,7 +146,7 @@ object Api {
         c.setRequestProperty("Accept", "text/event-stream")
         thread(name = "events", isDaemon = true) {
             try {
-                if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
+                if (c.responseCode != 200) throw trouble(c.responseCode, null, BASE)
                 val sse = Sse()
                 c.inputStream.bufferedReader().use { r ->
                     while (true) {
@@ -151,7 +157,7 @@ object Api {
                 }
                 close()
             } catch (e: Exception) {
-                close(if (e is IOException) e else IOException(e.message ?: e.toString(), e))
+                close(if (e is IOException) trouble(e, BASE) else IOException(e.message ?: e.toString(), e))
             }
         }
         awaitClose { c.disconnect() }
