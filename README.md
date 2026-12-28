@@ -61,6 +61,20 @@ the Android SDK (Android Studio brings it) and a phone with USB debugging on:
 The app asks for the address on its first start. To change it later, long-press the "Projects"
 title. The build is signed with your own debug key, so it is for your own phones.
 
+## Keep a second way in
+
+Have a terminal app on the phone too, such as [Termux](https://termux.dev) on Android. It gets you
+to the Mac when Couchly stops answering or an agent needs you to sign in again. It uses the same
+Tailscale network, so Tailscale has to be up on both ends.
+
+1. On the Mac, turn on System Settings > General > Sharing > Remote Login.
+2. In Termux, run `pkg install openssh`, then `ssh you@my-mac`, with your Mac user name and the
+   Mac's Tailscale name.
+3. To restart Couchly, run `python3 install.py` in its folder. To sign in to Claude Code again, run
+   `claude`, then `/login`.
+
+Try it once while you are still near the Mac.
+
 ## Who can get in, and what agents may do
 
 The server listens on the Mac itself, and `tailscale serve` passes on requests from your Tailscale
