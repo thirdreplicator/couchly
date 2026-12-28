@@ -13,6 +13,9 @@ Your projects and agents stay on your Mac. The phone reaches it through
 that you own or control. It works from anywhere, and your Mac stays closed to the rest of the
 internet.
 
+I wrote about using it here:
+[My computer is in the Philippines. I code from the couch.](https://davidbeckwith.com/p/couchly/)
+
 It works with Claude Code, Codex, Antigravity and OpenCode. Claude Code is the one it is built
 around, so install that first.
 
