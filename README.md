@@ -14,7 +14,7 @@ that you own or control. It works from anywhere, and your Mac stays closed to th
 internet.
 
 I wrote about using it here:
-[My computer is in the Philippines. I code from the couch.](https://davidbeckwith.com/p/couchly/)
+[My computer is in the Philippines. I code from my couch in California.](https://davidbeckwith.com/p/couchly/)
 
 It works with Claude Code, Codex, Antigravity and OpenCode. Claude Code is the one it is built
 around, so install that first.
