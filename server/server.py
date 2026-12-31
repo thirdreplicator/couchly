@@ -33,7 +33,7 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, unquote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "mac"))
@@ -64,6 +64,7 @@ PHONE_PROMPT = ("The user is reading this on a phone app that renders Markdown. 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".gif": "image/gif", ".webp": "image/webp"}
 IMAGE_MAX = 30 << 20
+TEXT_MAX = 2 << 20
 CLAUDE = [find("claude"), "-p", "--input-format", "stream-json",
           "--output-format", "stream-json", "--verbose", "--include-partial-messages",
           *(["--dangerously-skip-permissions"] if SKIP_PERMISSIONS else []),
@@ -1442,6 +1443,19 @@ MANIFEST = {
 }
 
 
+def linked_file(target, folder):
+    """The path a link's target names, or None when nothing is there. Agents write file:// addresses,
+    %20 for spaces, and a line number at the end (a.py:12, a.py#L12-L20)."""
+    if target.startswith("file://"):
+        target = "/" + target[7:].partition("/")[2]
+    bare = re.sub(r"(#L\d+\S*|:\d+([:-]\d+)?)$", "", target)
+    for t in (target, bare, unquote(target), unquote(bare)):
+        path = os.path.realpath(os.path.join(folder, os.path.expanduser(t)))
+        if t and "\0" not in t and os.path.exists(path):
+            return path
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -1492,6 +1506,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.events(q)
             if url.path == "/api/image":
                 return self.image(q)
+            if url.path == "/api/file":
+                return self.file(q)
             if url.path == "/api/voices":  # the names /api/speak takes as `voice`
                 return self.reply(200, json.loads(run([COUCHLY, "tts", "--list"], 30)))
         except (BrokenPipeError, ConnectionResetError):
@@ -1500,6 +1516,29 @@ class Handler(BaseHTTPRequestHandler):
             log("GET", url.path, traceback.format_exc())
             return self.reply(500, {"error": str(e)})
         self.reply(404, {"error": "not found"})
+
+    def file(self, q):
+        """What a link like [name](path) in a reply points at: a text file as plain text, or a
+        picture. Relative paths are taken from the project folder (`dir`)."""
+        path = linked_file(q.get("path", ""), q.get("dir") or str(PROJECTS))
+        if not path:
+            return self.reply(404, {"error": "This file is not on the Mac: " + q.get("path", "")})
+        if os.path.isdir(path):
+            return self.reply(400, {"error": "This is a folder: " + path})
+        if not os.path.isfile(path):
+            return self.reply(400, {"error": "This is not a regular file: " + path})
+        if os.path.splitext(path)[1].lower() in IMAGE_TYPES:
+            return self.image({"path": path})
+        try:
+            if os.path.getsize(path) > TEXT_MAX:
+                return self.reply(413, {"error": f"This file is over {TEXT_MAX >> 20} MB, too big to show here: {path}"})
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            return self.reply(403, {"error": f"The Mac could not read {path}: {e.strerror}"})
+        if b"\0" in data:
+            return self.reply(400, {"error": "This is not a text file or a picture: " + path})
+        self.reply(200, data.decode("utf-8", "replace"), "text/plain")
 
     def image(self, q):
         """An image file Claude pointed at with ![..](path). Pictures only; relative paths

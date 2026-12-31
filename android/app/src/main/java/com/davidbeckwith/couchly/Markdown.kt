@@ -1,7 +1,7 @@
 package com.davidbeckwith.couchly
 
 // The same small slice of Markdown the web page drew: code fences, headings,
-// list items, and `code`, **bold** and [links](https://…) inside a line. On top of that:
+// list items, and `code`, **bold** and [links](https://… or a file on the Mac) inside a line. On top of that:
 // bare https:// addresses are links, and ![alt](src) is an image on its own row.
 
 sealed interface Md {
@@ -23,7 +23,10 @@ sealed interface Span {
 
 private val HEADING = Regex("""^#{1,4}\s+(.*)""")
 private val ITEM = Regex("""^(\s*)([-*]|\d+\.)\s+(.*)""")
-private val INLINE = Regex("""`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:[^)\s]+)\)|""" +
+private val INLINE = Regex("""`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((?:(""" +
+    """https?:[^)\s]+|file://[^)\s]+|""" +
+    """(?![A-Za-z][\w+.-]*:(?!\d))[^)\s<>#]*[./][^)\s<>]*""" +  // a path: has a . or /, and no scheme
+    """)|<([^>\n]+)>)\)|""" +
     """(https?://[^\s<>()\[\]"']*[^\s<>()\[\]"'.,;:!?])""")  // a bare address, less trailing punctuation
 private val IMAGE = Regex("""!\[([^\]\n]*)\]\(<?([^)\s>]+)>?\)""")
 
@@ -62,18 +65,25 @@ private fun images(l: String): List<Any> {
     return out
 }
 
+/** Whether a link goes to the web; every other one is a file on the Mac. */
+fun isWeb(url: String) = url.startsWith("https:") || url.startsWith("http:")
+
+/** The line a file link points at (a.py:12, a.py#L12-L20), or null. */
+fun linkLine(target: String): Int? = Regex("""(?:#L|:)(\d+)(?:[:-]L?\d+)?$""").find(target)?.groupValues?.get(1)?.toIntOrNull()
+
 fun inline(s: String): List<Span> {
     val out = mutableListOf<Span>()
     var at = 0
     for (m in INLINE.findAll(s)) {
         if (m.range.first > at) out += Span.Plain(s.substring(at, m.range.first))
         val g = m.groupValues
-        out += when {
+        when {
             g[1].isNotEmpty() -> Span.Mono(g[1])
-            g[2].isNotEmpty() -> Span.Bold(g[2])
-            g[3].isNotEmpty() -> Span.Link(g[3], g[4])
-            else -> Span.Link(g[5], g[5])
-        }
+            // Bold text can hold a link or code.
+            g[2].isNotEmpty() -> { out += inline(g[2]).map { if (it is Span.Plain) Span.Bold(it.text) else it }; null }
+            g[3].isNotEmpty() -> Span.Link(g[3].removeSurrounding("`"), g[4].ifEmpty { g[5] })
+            else -> Span.Link(g[6], g[6])
+        }?.let { out += it }
         at = m.range.last + 1
     }
     if (at < s.length) out += Span.Plain(s.substring(at))

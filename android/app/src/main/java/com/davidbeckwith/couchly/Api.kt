@@ -163,6 +163,17 @@ object Api {
         awaitClose { c.disconnect() }
     }
 
+    /** A text file on the Mac that a link in a reply points at. */
+    suspend fun file(target: String, folder: String?): String = withContext(Dispatchers.IO) {
+        val (code, text) = raw(fileUrl(target, folder).removePrefix(BASE), null)
+        if (code == 404 && said(text) == "not found") throw IOException("The Couchly server on your Mac needs a restart before it can show files.")
+        if (code >= 400) throw trouble(code, said(text), BASE)
+        text
+    }
+
+    fun fileUrl(target: String, folder: String?) =
+        "$BASE/api/file?path=${enc(target)}" + (folder?.let { "&dir=${enc(it)}" } ?: "")
+
     /** Where ![..](src) lives: an https URL as is, a file on the Mac through /api/image. */
     fun imageUrl(src: String, folder: String?): String =
         if (src.startsWith("https://") || src.startsWith("http://")) src

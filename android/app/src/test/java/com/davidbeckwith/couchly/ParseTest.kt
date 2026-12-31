@@ -26,8 +26,26 @@ class ParseTest {
             inline("see `a.py`, **now** at [docs](https://x.io/a)"))
     }
 
-    @Test fun notALinkWithoutHttp() {
-        assertEquals(listOf(Span.Plain("[a](file.md)")), inline("[a](file.md)"))
+    @Test fun filesOnTheMacAreLinks() {
+        for (u in listOf("file:///Users/me/a%20b/qqq_ibs.py", "file.md", "src/App.kt:42", "/tmp/x/Makefile#L3-L9", "~/notes/x"))
+            assertEquals(listOf(Span.Plain("next "), Span.Link("a", u)), inline("next [a]($u)"))
+        assertEquals(listOf(Span.Link("a b.txt", "/tmp/a b.txt")), inline("[`a b.txt`](</tmp/a b.txt>)"))
+    }
+
+    @Test fun notALink() {
+        for (s in listOf("f[i](x)", "[a](#part)", "[a](javascript:alert.x)", "[a](mailto:me@x.io)", "[a](two words.md)"))
+            assertEquals(listOf(Span.Plain(s)), inline(s))
+    }
+
+    @Test fun boldKeepsItsLinks() {
+        assertEquals(listOf(Span.Bold("see "), Span.Link("a", "a.py")), inline("**see [a](a.py)**"))
+    }
+
+    @Test fun lineOfAFileLink() {
+        assertEquals(listOf(12, 12, 12, 12, null, null),
+            listOf("a.py:12", "a.py:12:3", "a.py#L12", "a.py#L12-L20", "a.py", "file:///a/b12").map(::linkLine))
+        val f = LinkedFile("file:///Users/me/a%20b/x.py#L12-L20", null)
+        assertEquals("/Users/me/a b/x.py" to "x.py", f.path to f.name)
     }
 
     @Test fun bareAddressesAreLinksWithoutTrailingPunctuation() {

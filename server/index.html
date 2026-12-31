@@ -182,9 +182,19 @@ $('clear').onclick = () => { $('filter').value = ''; $('clear').hidden = true; d
 
 // ---- conversation
 function esc(s) { return s.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
+// `code`, **bold**, [name](address or file on the Mac). A file opens through /api/file.
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((?:(https?:[^)\s]+)|(file:\/\/[^)\s]+|(?![a-z][\w+.-]*:(?!\d))[^)\s<>#]*[.\/][^)\s<>]*)|<([^>\n]+)>)\)/gi;
 function inline(s) {
-  return esc(s).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
-    .replace(/\[([^\]\n]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  let out = '', at = 0;
+  for (const m of s.matchAll(INLINE)) {
+    out += esc(s.slice(at, m.index));
+    const file = m[5] || (/^https?:/i.test(m[6] || '') ? '' : m[6]);
+    const url = file ? '/api/file?path=' + encodeURIComponent(file) + '&dir=' + encodeURIComponent((cur && (cur.folder || cur.path)) || '') : m[4] || m[6];
+    out += m[1] ? '<code>' + esc(m[1]) + '</code>' : m[2] ? '<b>' + inline(m[2]) + '</b>'
+      : `<a href="${esc(url)}" target="_blank" rel="noopener">${inline(m[3])}</a>`;
+    at = m.index + m[0].length;
+  }
+  return out + esc(s.slice(at));
 }
 function md(text) {
   return text.split('```').map((part, i) => {

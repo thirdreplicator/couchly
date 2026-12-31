@@ -117,6 +117,17 @@ class Changes(val row: Row) {
     var error by mutableStateOf<String?>(null)
 }
 
+/** A file on the Mac that a link in a reply points at. `lines` is null until it loads, and for a picture. */
+class LinkedFile(val target: String, val folder: String?) {
+    val path = target.removePrefix("file://").replace(Regex("""(#L\d+\S*|:\d+([:-]\d+)?)$"""), "").replace("%20", " ")
+    val name = path.trimEnd('/').substringAfterLast('/')
+    val line = linkLine(target)
+    val picture = name.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "gif", "webp")
+    var text = ""
+    var lines by mutableStateOf<List<String>?>(null)
+    var error by mutableStateOf<String?>(null)
+}
+
 /** One project and agent on the Recent page. `t` is when you last wrote there. */
 data class Work(val path: String, val name: String, val color: String?, val agent: String, val t: Long,
                 val section: String, val goal: String, val state: String, val where: String) {
@@ -260,6 +271,7 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
     var showRecent by mutableStateOf(false)
     var onlyNeeds by mutableStateOf(false)  // the "Needs you" button is on
     var changes by mutableStateOf<Changes?>(null)
+    var file by mutableStateOf<LinkedFile?>(null)
 
     fun showChanges(r: Row) {
         val page = Changes(r)
@@ -273,6 +285,20 @@ class App(private val scope: CoroutineScope, address: String, private val saveAd
                 page.files = files
             } catch (e: IOException) {
                 page.error = "Could not load the changes: ${e.message}"
+            }
+        }
+    }
+
+    fun openFile(target: String, folder: String?) {
+        val page = LinkedFile(target, folder)
+        file = page
+        if (page.picture) return  // drawn by NetImage, which loads it
+        scope.launch {
+            try {
+                page.text = Api.file(target, folder)
+                page.lines = page.text.removeSuffix("\n").split("\n")
+            } catch (e: IOException) {
+                page.error = e.message ?: "$e"
             }
         }
     }

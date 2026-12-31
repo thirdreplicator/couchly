@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -56,6 +57,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -210,6 +212,10 @@ private fun Screen(app: App) {
             BackHandler { app.changes = null }
             ChangesScreen(it) { app.changes = null }
         }
+        app.file?.let {
+            BackHandler { app.file = null }
+            FileScreen(it) { app.file = null }
+        }
         app.ask?.let { AskDialog(app, it) }
     }
 }
@@ -331,6 +337,47 @@ private fun DiffLine(l: String) {
     }
     Text(l, color = fg, fontSize = 12.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace,
         modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 10.dp, vertical = 1.dp))
+}
+
+// ---- a file on the Mac, opened from a link in a reply
+
+@Composable
+private fun FileScreen(page: LinkedFile, onClose: () -> Unit) {
+    // The empty click keeps taps from reaching the page underneath.
+    Column(Modifier.fillMaxSize().background(Bg).clickable(remember { MutableInteractionSource() }, null) {}) {
+        Header {
+            Text("‹", fontSize = 26.sp, color = Ink, modifier = Modifier.clickable(onClick = onClose).padding(end = 8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(page.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(page.path, fontSize = 12.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (page.lines != null) CopyButton(page.text)
+        }
+        page.error?.let { ErrorText(it, Modifier.padding(14.dp)) }
+        if (page.picture) Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
+            CompositionLocalProvider(LocalFolder provides page.folder) { NetImage(Md.Image(page.name, page.path)) }
+        }
+        val lines = page.lines
+        if (lines == null) {
+            if (page.error == null && !page.picture) Text("Loading…", color = Dim, modifier = Modifier.padding(14.dp))
+            return@Column
+        }
+        // Opens at the line the link names, with a little of what comes before it.
+        val list = rememberLazyListState(((page.line ?: 1) - 4).coerceIn(0, lines.lastIndex))
+        val digits = lines.size.toString().length
+        SelectionContainer {
+            LazyColumn(Modifier.fillMaxSize().background(CodeBg), state = list) {
+                itemsIndexed(lines) { i, l ->
+                    Row(Modifier.fillMaxWidth().background(if (i + 1 == page.line) UserBubble else CodeBg).padding(horizontal = 8.dp, vertical = 1.dp)) {
+                        DisableSelection {
+                            Text("${i + 1}".padStart(digits) + "  ", color = Dim, fontSize = 12.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace)
+                        }
+                        Text(l, color = Ink, fontSize = 12.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---- recent work, over whatever page is open
@@ -498,7 +545,8 @@ private fun ChatScreen(app: App, c: Chat) {
             if (c.banner == DESK || c.banner == RECONNECTING) Text(c.banner, color = Color(0xFFE9C98A), fontSize = 14.sp, modifier = box)
             else ErrorText(c.banner, box, Color(0xFFE9C98A), 14.sp)
         }
-        CompositionLocalProvider(LocalFolder provides (c.folder ?: c.path)) { Log(c, Modifier.weight(1f)) }
+        val folder = c.folder ?: c.path
+        CompositionLocalProvider(LocalFolder provides folder, LocalOpenFile provides { app.openFile(it, folder) }) { Log(c, Modifier.weight(1f)) }
         // Claude is blocked until this is answered, so it takes the message box's place.
         c.question?.let { QuestionCard(app, c, it) } ?: Composer(app, c)
     }
@@ -667,6 +715,9 @@ private fun MdView(blocks: List<Md>, typing: Boolean = false) {
 /** The project folder of the open chat, so ![..](relative/path) can be found on the Mac. */
 val LocalFolder = compositionLocalOf<String?> { null }
 
+/** Opens a file on the Mac that a link names. */
+val LocalOpenFile = compositionLocalOf<(String) -> Unit> { {} }
+
 private sealed interface Loaded {
     data object Wait : Loaded
     data class Got(val bmp: android.graphics.Bitmap) : Loaded
@@ -772,12 +823,20 @@ private fun ZoomBox(onTap: () -> Unit, onLongPress: () -> Unit, content: @Compos
     }
 }
 
-private fun spans(spans: List<Span>, cursor: Boolean): AnnotatedString = buildAnnotatedString {
+@Composable
+private fun spans(spans: List<Span>, cursor: Boolean): AnnotatedString {
+    val openFile = LocalOpenFile.current
+    return styled(spans, cursor, openFile)
+}
+
+private fun styled(spans: List<Span>, cursor: Boolean, openFile: (String) -> Unit): AnnotatedString = buildAnnotatedString {
+    val blue = TextLinkStyles(SpanStyle(color = Color(0xFF8AB4F8)))
     for (s in spans) when (s) {
         is Span.Plain -> append(s.text)
         is Span.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(s.text) }
         is Span.Mono -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, background = CodeBg)) { append(s.text) }
-        is Span.Link -> withLink(LinkAnnotation.Url(s.url, TextLinkStyles(SpanStyle(color = Color(0xFF8AB4F8))))) { append(s.text) }
+        is Span.Link -> withLink(if (isWeb(s.url)) LinkAnnotation.Url(s.url, blue)
+            else LinkAnnotation.Clickable(s.url, blue) { openFile(s.url) }) { append(s.text) }
     }
     if (cursor) withStyle(SpanStyle(color = Accent)) { append("▍") }
 }
