@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,7 +45,9 @@ for line in sys.stdin:
 class Steer(unittest.TestCase):
     def setUp(self):
         tmp = Path(tempfile.mkdtemp())
-        os.environ["COUCHLY_CONFIG"] = os.environ["COUCHLY_DATA"] = str(tmp)
+        env = unittest.mock.patch.dict(os.environ, COUCHLY_CONFIG=str(tmp), COUCHLY_DATA=str(tmp))
+        env.start()
+        self.addCleanup(env.stop)
         sys.path[:0] = [str(ROOT / "server"), str(ROOT / "mac")]
         spec = importlib.util.spec_from_file_location("couchly_server", ROOT / "server" / "server.py")
         self.server = importlib.util.module_from_spec(spec)

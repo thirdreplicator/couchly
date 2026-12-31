@@ -73,8 +73,8 @@ CLAUDE = [find("claude"), "-p", "--input-format", "stream-json",
           # answer (Session.answer).
           "--permission-prompt-tool", "stdio"]
 AGENTS = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity", "opencode": "OpenCode"}
-AGY = [find("agy"), "--input-format", "stream-json", "--output-format", "stream-json",
-       *(["--dangerously-skip-permissions"] if SKIP_PERMISSIONS else ["--mode", "accept-edits"])]  # the prompt flag goes last, as -p= (see AgySession.start)
+# With checks on, Antigravity may change files in the project folder; AgySession turns down the rest.
+AGY = [find("agy"), *(["--dangerously-skip-permissions"] if SKIP_PERMISSIONS else []), "acp"]
 AGY_HISTORY = HOME / ".gemini/antigravity-cli/history.jsonl"  # desk conversations only
 AGY_LOG = DATA / "agy"  # phone conversations: agy keeps no readable copy
 # With checks on, Codex may change files in the project folder and the temp folders, and leave
@@ -559,7 +559,7 @@ def short(params):
     """One line about a tool call, from its parameters."""
     if not isinstance(params, dict):
         return ""
-    for key in ("CommandLine", "command", "cmd", "AbsolutePath", "TargetFile", "path", "Query", "query", "Url", "url"):
+    for key in ("CommandLine", "command", "cmd", "AbsolutePath", "Path", "TargetFile", "path", "Query", "query", "Url", "url"):
         v = params.get(key)
         if isinstance(v, str) and v:
             return os.path.basename(v) if "Path" in key or key in ("TargetFile", "path") else v[:160]
@@ -569,14 +569,37 @@ def short(params):
 
 class AgentSession(Session):
     agent = "claude"
+    rpc = {}  # what every request to the agent carries
 
     def __init__(self, folder):
         super().__init__(folder)
         self.conv = None      # the agent's conversation id
         self.new = False      # "New conversation" was pressed; do not fall back to the desk's
+        self.asked, self.replies, self.then = 0, {}, {}  # see ask()
 
     def saved(self):
         return []
+
+    def ask(self, method, params, timeout=60, then=None):
+        """The agent's answer to one request. `then` runs when a yes arrives, before any later event."""
+        name = AGENTS[self.agent]
+        with self.lock:
+            proc = self.proc
+            self.asked += 1
+            rid = self.asked
+            if then:
+                self.then[rid] = then
+        sent = self.write({**self.rpc, "id": rid, "method": method, "params": params})
+        with self.lock:
+            if sent:
+                self.lock.wait_for(lambda: rid in self.replies or self.proc is not proc, timeout)
+            self.then.pop(rid, None)
+            r = self.replies.pop(rid, None)
+        if r is None:
+            raise RuntimeError(f"{name} did not answer." if sent and self.proc is proc else f"{name} quit.")
+        if "error" in r:
+            raise RuntimeError(r["error"].get("message") or f"{name} refused.")
+        return r.get("result") or {}
 
     def turn_started(self, proc, text, images):
         with self.lock:
@@ -647,27 +670,6 @@ class CodexSession(AgentSession):
     def __init__(self, folder):
         super().__init__(folder)
         self.turn = None      # the running turn's id
-        self.asked, self.replies, self.then = 0, {}, {}
-
-    def ask(self, method, params, timeout=60, then=None):
-        """Codex's answer to one request. `then` runs when a yes arrives, before any later event."""
-        with self.lock:
-            proc = self.proc
-            self.asked += 1
-            rid = self.asked
-            if then:
-                self.then[rid] = then
-        sent = self.write({"id": rid, "method": method, "params": params})
-        with self.lock:
-            if sent:
-                self.lock.wait_for(lambda: rid in self.replies or self.proc is not proc, timeout)
-            self.then.pop(rid, None)
-            r = self.replies.pop(rid, None)
-        if r is None:
-            raise RuntimeError("Codex did not answer." if sent and self.proc is proc else "Codex quit.")
-        if "error" in r:
-            raise RuntimeError(r["error"].get("message") or "Codex refused.")
-        return r.get("result") or {}
 
     def thread(self):
         if self.conv or self.new:
@@ -806,14 +808,19 @@ class CodexSession(AgentSession):
 
 
 class AgySession(AgentSession):
-    """One agy stays up between messages and runs a turn per stdin line."""
+    """One `agy acp` stays up between messages. It speaks the Agent Client Protocol, JSON-RPC lines
+    both ways. A message sent during a turn steers it: agy answers the earlier `session/prompt` at
+    once and carries on under the new one, so the turn is over when none is left unanswered."""
     agent = "agy"
+    rpc = {"jsonrpc": "2.0"}
 
     def __init__(self, folder):
         super().__init__(folder)
         self.log_file = AGY_LOG / (re.sub(r"[^A-Za-z0-9]", "-", folder) + ".jsonl")
         self.unsaved = []     # items said before agy told us the conversation id
-        self.tools = set()    # step indexes already shown
+        self.tools = set()    # tool calls already shown
+        self.prompts = set()  # requests of the running turn agy has not answered yet
+        self.said = None      # id of the reply being typed out
 
     def logged(self):
         try:
@@ -859,62 +866,123 @@ class AgySession(AgentSession):
             self.remember({"kind": kind, **data})
 
     def prompt(self, text, images, fresh):
-        if self.busy and self.alive():
-            return "Antigravity is still working on the last message. Wait for it, or press Stop."
+        with self.lock:
+            if self.busy and self.stopped:  # Stop was pressed; let that turn end first
+                self.lock.wait_for(lambda: not self.busy, 10)
+        if fresh and self.busy:
+            return "Antigravity is still working. Press Stop first, then start a new conversation."
         if fresh:
             self.kill()
             self.conv, self.new, self.unsaved = None, True, []
             self.emit("fresh")
         message = "\n".join([text] + [f"Attached image: {p}" for p in save_images(images)]).strip()
-        if not self.alive():
-            cid = self.conversation()
-            args = AGY + (["--conversation", cid] if cid else []) + ["-p="]
-            LOGS.mkdir(parents=True, exist_ok=True)
-            env = login_env()
-            proc = subprocess.Popen(named(args, self.folder, "agy", env), cwd=self.folder, env=env, stdin=subprocess.PIPE,
-                                    stdout=subprocess.PIPE, stderr=open(LOGS / "agy.err", "ab"),
-                                    text=True, encoding="utf-8", errors="replace", bufsize=1,
-                                    start_new_session=True)
-            self.conv = cid
-            log("started agy", self.folder, "pid", proc.pid, "resume", cid or "new")
-            self.turn_started(proc, text, images)
-        else:
-            self.busy, self.used, self.stopped = True, time.time(), False
-            self.emit("user", text=text, images=len(images))
+        with self.lock:
+            running = self.alive()
+            if running:
+                if self.busy and not self.prompts:
+                    return "Antigravity is still starting. Send that again in a moment."
+                self.flush()
+                self.busy, self.used, self.stopped = True, time.time(), False
+                self.emit("user", text=text, images=len(images))
+                sent = self.say(message)
+        if running:
             note_phone_prompt(self.folder, self.agent)
-        if not self.write({"event": "user", "message": {"role": "user", "content": message}}):
-            self.finish(False, "Antigravity quit before it got the message.")
+            if not sent:
+                self.finish(False, "Antigravity quit before it got the message.")
+            return None
+        cid = self.conversation()
+        LOGS.mkdir(parents=True, exist_ok=True)
+        env = login_env()
+        proc = subprocess.Popen(named(list(AGY), self.folder, "agy", env), cwd=self.folder, env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=open(LOGS / "agy.err", "ab"),
+                                text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                start_new_session=True)
+        self.conv = cid
+        self.prompts.clear()
+        self.tools.clear()
+        log("started agy", self.folder, "pid", proc.pid, "resume", cid or "new")
+        self.turn_started(proc, text, images)
+        try:
+            self.ask("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+            where = {"cwd": self.folder, "mcpServers": []}
+            if cid:
+                self.ask("session/resume", {"sessionId": cid, **where})
+            else:
+                self.conv = self.ask("session/new", where)["sessionId"]
+            self.remember()
+            if not self.say(message):
+                raise RuntimeError("Antigravity quit before it got the message.")
+        except RuntimeError as e:
+            self.finish(False, str(e))
+            self.kill()
+
+    def say(self, message):
+        with self.lock:
+            self.asked += 1
+            self.prompts.add(self.asked)
+            return self.write({**self.rpc, "id": self.asked, "method": "session/prompt",
+                               "params": {"sessionId": self.conv, "prompt": [{"type": "text", "text": message}]}})
+
+    def stop(self):
+        with self.lock:
+            self.stopped = self.busy
+            proc, asked = self.proc, bool(self.prompts)
+        if not (self.stopped and asked and self.write({**self.rpc, "method": "session/cancel", "params": {"sessionId": self.conv}})):
+            self.kill()
+            return
+        def check():  # it did not listen
+            if self.stopped and self.busy and self.proc is proc:
+                self.kill()
+        threading.Timer(5, check).start()
+
+    def flush(self):
+        """What was typed out so far becomes a message of its own."""
+        text = self.partial
+        self.set_partial("")
+        if text.strip():
+            self.emit("text", text=text.strip())
 
     def handle(self, m):
-        e = m.get("event")
-        if e == "init" and m.get("conversation_id"):
-            self.conv = m["conversation_id"]
-            self.remember()
-        elif e == "step_update":
-            u = m.get("step_update") or {}
-            kind, done = u.get("step_type"), u.get("state") == "DONE"
-            if kind == "agent_response":
-                if u.get("text_delta"):
-                    self.set_partial(self.partial + u["text_delta"])
-                if done and self.partial.strip():
-                    text = self.partial
-                    self.set_partial("")
-                    self.emit("text", text=text)
-            elif kind == "tool" and u.get("step_index") not in self.tools:
-                self.tools.add(u.get("step_index"))
-                info = u.get("tool_info") or {}
-                self.emit("tool", name=info.get("name") or u.get("tool_name") or "tool",
-                          detail=short(info.get("parameters")))
-        elif e == "result":
-            r = m.get("result") or {}
-            if r.get("conversation_id"):
-                self.conv = r["conversation_id"]
-            if self.partial.strip():
-                text = self.partial
-                self.set_partial("")
-                self.emit("text", text=text)
-            self.tools.clear()
-            self.finish(r.get("status") == "SUCCESS", r.get("error") or r.get("response"))
+        method, rid = m.get("method"), m.get("id")
+        if method == "session/request_permission":
+            kind = "allow" if SKIP_PERMISSIONS else "reject"
+            option = next((o.get("optionId") for o in (m.get("params") or {}).get("options") or []
+                           if str(o.get("kind", "")).startswith(kind)), None)
+            self.write({**self.rpc, "id": rid, "result": {"outcome": {"outcome": "selected", "optionId": option}
+                                                          if option else {"outcome": "cancelled"}}})
+        elif method and rid is not None:
+            self.write({**self.rpc, "id": rid, "error": {"code": -32601, "message": "not supported"}})
+        elif rid is not None:
+            with self.lock:
+                if rid not in self.prompts:  # an answer ask() waits for
+                    self.replies[rid] = m
+                    self.lock.notify_all()
+                    return
+                self.prompts.discard(rid)
+                error = (m.get("error") or {}).get("message") or ("Antigravity refused." if "error" in m else None)
+                if self.prompts:
+                    if error:
+                        self.emit("text", text=f"Antigravity could not take that message: {error}")
+                    return
+                self.flush()
+                self.tools.clear()
+                why = (m.get("result") or {}).get("stopReason")
+                self.finish(not error and why == "end_turn", error or f"Antigravity stopped early ({why}).")
+        elif method == "session/update":
+            p = m.get("params") or {}
+            u = p.get("update") or {}
+            if p.get("sessionId") != self.conv:
+                return
+            kind = u.get("sessionUpdate")
+            if kind == "agent_message_chunk":
+                if u.get("messageId") != self.said:
+                    self.flush()
+                    self.said = u.get("messageId")
+                self.set_partial(self.partial + ((u.get("content") or {}).get("text") or ""))
+            elif kind == "tool_call" and u.get("toolCallId") not in self.tools:
+                self.flush()
+                self.tools.add(u.get("toolCallId"))
+                self.emit("tool", name=u.get("name") or u.get("title") or "tool", detail=short(u.get("rawInput")))
 
 
 class OpenCodeSession(AgentSession):
